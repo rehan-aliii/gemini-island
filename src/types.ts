@@ -1,0 +1,403 @@
+export const ISLAND_GEOMETRY = {
+  idlePillWidth: 118,
+  activePillWidth: 248,
+  mediaPillWidth: 340,
+  pillHeight: 40,
+  panelWidth: 540,
+  panelHeight: 275,
+  calendarPanelWidth: 560,
+  calendarPanelHeight: 345,
+  padLeft: 12,
+  padBottom: 4,
+  padRight: 24,
+  padTop: 24,
+  windowWidth: 596,
+  windowHeight: 373,
+} as const;
+
+export type PillMode =
+  | "idle"
+  | "active_pill"
+  | "media_pill"
+  | "expanded"
+  | "expanded_calendar";
+
+export type ActivityMode = "idle" | "media" | "gemini";
+
+export type AccentKind = "idle" | "gemini" | "spotify" | "youtube" | "audio";
+
+export type IslandTheme = "glass" | "obsidian";
+
+export type SlideId =
+  | "home"
+  | "antigravity"
+  | "music"
+  | "weather"
+  | "focus"
+  | "study"
+  | "tray"
+  | "calendar"
+  | "volume";
+
+export const SLIDE_ORDER: SlideId[] = [
+  "home",
+  "antigravity",
+  "music",
+  "weather",
+  "focus",
+  "study",
+  "tray",
+  "calendar",
+  "volume",
+];
+
+export type WeatherUnit = "F" | "C";
+
+export interface WeatherLocation {
+  name: string;
+  region: string;
+  country: string;
+  lat: number;
+  lon: number;
+}
+
+export interface WeatherConfig {
+  active: WeatherLocation;
+  pinned: WeatherLocation[];
+  unit: WeatherUnit;
+}
+
+export interface WeatherHour {
+  timeLabel: string; // e.g. "10 PM"
+  tempF: number;
+  iconKey: string;
+  code: number;
+  isDay: boolean;
+}
+
+export interface WeatherDay {
+  dayLabel: string; // e.g. "Today", "Sun", "Mon"
+  iconKey: string;
+  code: number;
+  precipChance: number;
+  lowF: number;
+  highF: number;
+}
+
+export interface WeatherData {
+  locationLabel: string;
+  location: WeatherLocation;
+  currentTempF: number;
+  feelsLikeF: number;
+  condition: string;
+  iconKey: string;
+  code: number;
+  isDay: boolean;
+  highF: number;
+  lowF: number;
+  humidityPct: number;
+  windMph: number;
+  hourly: WeatherHour[];
+  daily: WeatherDay[];
+  provider: string;
+  isCached: boolean;
+  updatedAt: number;
+}
+
+export type WeatherSnapshot = WeatherData;
+
+export type FocusNudgeKind = "break" | "water";
+
+export interface FocusSettings {
+  breakIntervalMin: number; // 0 = off, else 45 / 50 / 60
+  waterIntervalMin: number; // 0 = off, else 30 / 45 / 60
+}
+
+export type FocusTagCategory = "class" | "extracurricular" | "general";
+
+export interface FocusTag {
+  label: string;
+  category: FocusTagCategory;
+  color: string;
+}
+
+export interface LockInClassItem {
+  id: string;
+  title: string;
+  color: string;
+  hidden: boolean;
+  isCustom: boolean;
+}
+
+export interface ExtracurricularItem {
+  id: string;
+  title: string;
+  color: string;
+}
+
+export interface SandTagEntry {
+  label: string;
+  category: FocusTagCategory;
+  color: string;
+  seconds: number;
+}
+
+export interface SandSessionLog {
+  label: string;
+  category: FocusTagCategory;
+  color: string;
+  seconds: number;
+  timestamp: number;
+}
+
+export interface FocusSandData {
+  totalSeconds: number;
+  sessionCount?: number;
+  byTag: Record<string, SandTagEntry>;
+  sessions?: SandSessionLog[];
+}
+
+export interface FocusPersistedData {
+  dateKey: string;
+  todaySeconds: number;
+  waterCount: number;
+  settings: FocusSettings;
+  extracurriculars?: ExtracurricularItem[];
+  classStartDate?: string;
+}
+
+export interface StudyQuickLink {
+  id: string;
+  label: string;
+  target: string;
+}
+
+export interface StudyDeadline {
+  id: string;
+  title: string;
+  dueDate: string; // YYYY-MM-DD (local)
+  classTag?: string | null;
+}
+
+export interface StudyData {
+  notesByClass: Record<string, string>;
+  linksByClass: Record<string, StudyQuickLink[]>;
+  deadlines: StudyDeadline[];
+  spotifyTarget: string;
+}
+
+export type PositionPreset = "bottom-left" | "bottom-right";
+
+export type PreferredBrowser = "default" | "brave" | "chrome" | "edge" | "firefox";
+
+export interface WindowOffsets {
+  marginLeft: number;
+  marginBottom: number;
+  positionPreset?: PositionPreset;
+}
+
+export interface DisplayInfo {
+  taskbarHeightPx: number;
+  dpiScale: number;
+  workAreaWidth: number;
+  workAreaHeight: number;
+}
+
+export interface AppPreferences {
+  preferredBrowser: PreferredBrowser;
+  showAntigravityTab: boolean;
+}
+
+export interface LaunchResult {
+  action: "focused" | "launched";
+  target: string;
+}
+
+export interface MediaTrack {
+  hasSession: boolean;
+  title: string;
+  artist: string;
+  album: string;
+  source: string;
+  sourceApp: string;
+  durationMs: number;
+  positionMs: number;
+  durationSecs: number;
+  positionSecs: number;
+  isPlaying: boolean;
+  thumbnailBase64: string | null;
+  accentFrom: string;
+  accentTo: string;
+}
+
+export interface LyricLine {
+  timeMs: number;
+  text: string;
+}
+
+export interface LyricsResult {
+  found: boolean;
+  synced: boolean;
+  lines: LyricLine[];
+}
+
+export interface ActivityState {
+  mode: ActivityMode;
+  title: string;
+  sourceApp: string;
+  accentKind: AccentKind;
+  isPlaying: boolean;
+  audioActive: boolean;
+  geminiActive: boolean;
+  processActive?: boolean;
+  processLabel?: string | null;
+  geminiElapsedSecs: number;
+  media: MediaTrack | null;
+}
+
+export interface AudioLevelPayload {
+  peak: number;
+  levels: [number, number, number, number, number];
+}
+
+export interface AudioSnapshot {
+  volumePercent: number;
+  muted: boolean;
+  boostActive: boolean;
+  boostAvailable: boolean;
+  boostDb: number;
+  boostStatus: string | null;
+  deviceName: string;
+  audioDeviceName?: string;
+  audioDeviceBattery?: number | null;
+}
+
+export interface CalendarEvent {
+  id: string;
+  date: string; // YYYY-MM-DD (local)
+  title: string;
+  startTime: string;
+  endTime: string;
+  color: string;
+  meetingUrl: string | null;
+  isAllDay: boolean;
+  startSortKey: number;
+  endSortKey: number;
+}
+
+export interface CalendarTask {
+  id: string;
+  date: string; // YYYY-MM-DD (local)
+  title: string;
+  timeLabel: string;
+  completed: boolean;
+}
+
+export interface CalendarAgenda {
+  connected: boolean;
+  authInProgress: boolean;
+  authError: string | null;
+  syncError: string | null;
+  savedClientId: string | null;
+  savedClientSecret: string | null;
+  nextEventLabel: string;
+  todayDate: string;
+  weekStart: string;
+  events: CalendarEvent[];
+  tasks: CalendarTask[];
+  lastSyncedAt: number | null;
+  gmailScopeGranted?: boolean;
+}
+
+export interface TrayFileItem {
+  id: string;
+  path: string;
+  name: string;
+  sizeBytes: number;
+  mimeType: string;
+  exists: boolean;
+  addedAt: number;
+}
+
+export interface TrayStageResult {
+  files: TrayFileItem[];
+  totalBytes: number;
+  overLimit: boolean;
+  gmailConnected: boolean;
+  gmailScopeGranted: boolean;
+  hasSavedOAuthClient: boolean;
+  error: string | null;
+}
+
+export interface TrayProgressPayload {
+  phase: "stage" | "upload";
+  percent: number;
+  label: string;
+}
+
+export interface GmailDraftResult {
+  ok: boolean;
+  draftId: string | null;
+  messageId: string | null;
+  url: string | null;
+  openedInBrave: boolean;
+  browserLabel?: string;
+  errorCode:
+    | "over_limit"
+    | "not_connected"
+    | "missing_scope"
+    | "file_missing"
+    | "upload_failed"
+    | "no_files"
+    | null;
+  errorMessage: string | null;
+  fileNames: string[];
+}
+
+export type StepStatus = "pending" | "active" | "done";
+
+export interface WorkspaceInfo {
+  path: string;
+  name: string;
+  isActive: boolean;
+  isCustom: boolean;
+}
+
+export interface PipelineState {
+  read: StepStatus;
+  edit: StepStatus;
+  run: StepStatus;
+  done: StepStatus;
+}
+
+export interface DiffLine {
+  lineNo: number;
+  kind: "add" | "del" | "context";
+  text: string;
+}
+
+export interface FileDiffSnapshot {
+  fileName: string;
+  relativePath: string;
+  languageBadge: string;
+  isGitDiff: boolean;
+  isPreview: boolean;
+  lines: DiffLine[];
+}
+
+export interface AntigravitySnapshot {
+  isRunning: boolean;
+  statusLabel: string;
+  elapsedSecs: number;
+  activeWorkspace: string;
+  workspaceName: string;
+  workspaces: WorkspaceInfo[];
+  pipeline: PipelineState;
+  changedFileCount: number;
+  diff: FileDiffSnapshot | null;
+  activeCommand: string | null;
+  commandStatus: "running" | "ready";
+  antigravityWindowFound: boolean;
+  antigravityInstalled?: boolean;
+  gitAvailable: boolean;
+}

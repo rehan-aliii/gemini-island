@@ -1,0 +1,2585 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent,
+  type WheelEvent,
+} from "react";
+import { AnimatePresence, MotionConfig, motion } from "framer-motion";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import {
+  BookOpen,
+  Calendar,
+  Check,
+  CloudSun,
+  Droplets,
+  Home,
+  Inbox,
+  Moon,
+  MoreHorizontal,
+  Move,
+  Music2,
+  Pause,
+  Play,
+  Power,
+  RefreshCw,
+  SkipBack,
+  SkipForward,
+  Sparkles,
+  Timer,
+  Volume1,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import { CompanionEyes, type CompanionReaction } from "./CompanionFace";
+import { AudioVisualizer } from "./AudioVisualizer";
+import { HomeSlide } from "./HomeSlide";
+import { AntigravitySlide } from "./AntigravitySlide";
+import { MediaSlide } from "./MediaSlide";
+import { WeatherSlide } from "./WeatherSlide";
+import { FocusSlide } from "./FocusSlide";
+import { StudySlide } from "./StudySlide";
+import {
+  TraySlide,
+  formatBytes,
+  type TrayErrorState,
+  type TrayStage,
+} from "./TraySlide";
+import { CalendarSlide } from "./CalendarSlide";
+import { VolumeSlide } from "./VolumeSlide";
+import { PositionEditor } from "./PositionEditor";
+import {
+  DEMO_ACTIVITY,
+  DEMO_ANTIGRAVITY_SNAPSHOT,
+  DEMO_AUDIO,
+  DEMO_MEDIA,
+  DEMO_WEATHER_CONFIG,
+  buildDemoAgenda,
+  buildDemoWeather,
+} from "../lib/demoData";
+import * as ipc from "../lib/ipc";
+import { formatElapsedClock } from "../lib/time";
+import { WEATHER_REFRESH_MS } from "../lib/weather";
+import { useFocusMode } from "../lib/useFocusMode";
+import {
+  ISLAND_GEOMETRY,
+  SLIDE_ORDER,
+  type ActivityState,
+  type AntigravitySnapshot,
+  type AppPreferences,
+  type AudioLevelPayload,
+  type AudioSnapshot,
+  type CalendarAgenda,
+  type DisplayInfo,
+  type IslandTheme,
+  type MediaTrack,
+  type PillMode,
+  type PositionPreset,
+  type SlideId,
+  type TrayFileItem,
+  type TrayProgressPayload,
+  type WeatherConfig,
+  type WeatherData,
+  type WeatherLocation,
+  type WeatherUnit,
+  type WindowOffsets,
+} from "../types";
+
+// Silky, critically-damped fluid curves ("zero sharp animations" pass).
+const SPRING_MORPH = {
+  type: "spring" as const,
+  stiffness: 260,
+  damping: 30,
+  mass: 0.95,
+};
+
+const SPRING_HOVER = {
+  type: "spring" as const,
+  stiffness: 280,
+  damping: 26,
+};
+
+const SPRING_TAB = {
+  type: "spring" as const,
+  stiffness: 300,
+  damping: 32,
+};
+
+const CONTENT_TRANSITION = {
+  duration: 0.28,
+  ease: [0.22, 1, 0.36, 1] as const,
+};
+
+const SLIDE_VARIANTS = {
+  enter: (direction: number) => ({
+    x: direction >= 0 ? 4 : -4,
+    opacity: 0,
+  }),
+  center: {
+    x: 0,
+    opacity: 1,
+  },
+  exit: (direction: number) => ({
+    x: direction >= 0 ? -4 : 4,
+    opacity: 0,
+  }),
+};
+
+const NAV_ITEMS: { id: SlideId; label: string; icon: typeof Home; glanceX: number }[] = [
+  { id: "home", label: "Home", icon: Home, glanceX: 0 },
+  { id: "antigravity", label: "Antigravity", icon: Sparkles, glanceX: 0.35 },
+  { id: "music", label: "Music", icon: Music2, glanceX: 0.1 },
+  { id: "weather", label: "Weather", icon: CloudSun, glanceX: 0.2 },
+  { id: "focus", label: "Lock-In", icon: Timer, glanceX: 0 },
+  { id: "study", label: "Study", icon: BookOpen, glanceX: -0.1 },
+  { id: "tray", label: "Tray", icon: Inbox, glanceX: -0.18 },
+  { id: "calendar", label: "Calendar", icon: Calendar, glanceX: -0.25 },
+  { id: "volume", label: "Volume", icon: Volume2, glanceX: 0.4 },
+];
+
+// Ultra-subtle neutral SVG grain for clear frosted glass realism.
+const NOISE_SVG_DATA_URL =
+  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E\")";
+
+const CALENDAR_POLL_MS = 5 * 60 * 1000;
+const SHRINK_GRACE_MS = 2500;
+
+function formatElapsed(secs: number): string {
+  const s = Math.max(0, Math.floor(secs));
+  const min = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${min}:${rem.toString().padStart(2, "0")}`;
+}
+
+function localTodayKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function weekStartSunday(key: string): string {
+  const [y, m, d] = key.split("-").map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1);
+  dt.setDate(dt.getDate() - dt.getDay());
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+}
+
+function baseNameFromPath(path: string): string {
+  const parts = path.split(/[\\/]/);
+  return parts[parts.length - 1] || path;
+}
+
+function makeInitialAgenda(): CalendarAgenda {
+  const todayDate = localTodayKey();
+  return {
+    connected: false,
+    authInProgress: false,
+    authError: null,
+    syncError: null,
+    savedClientId: null,
+    savedClientSecret: null,
+    nextEventLabel: "Calendar",
+    todayDate,
+    weekStart: weekStartSunday(todayDate),
+    events: [],
+    tasks: [],
+    lastSyncedAt: null,
+  };
+}
+
+const EMPTY_MEDIA: MediaTrack = {
+  hasSession: false,
+  title: "",
+  artist: "",
+  album: "",
+  source: "",
+  sourceApp: "",
+  durationMs: 0,
+  positionMs: 0,
+  durationSecs: 0,
+  positionSecs: 0,
+  isPlaying: false,
+  thumbnailBase64: null,
+  accentFrom: "#6366F1",
+  accentTo: "#A855F7",
+};
+
+const EMPTY_ACTIVITY: ActivityState = {
+  mode: "idle",
+  title: "",
+  sourceApp: "",
+  accentKind: "idle",
+  isPlaying: false,
+  audioActive: false,
+  geminiActive: false,
+  geminiElapsedSecs: 0,
+  media: null,
+};
+
+const DEFAULT_AUDIO: AudioSnapshot = {
+  volumePercent: 50,
+  muted: false,
+  boostActive: false,
+  boostAvailable: false,
+  boostDb: 0,
+  boostStatus: null,
+  deviceName: "Default Output",
+  audioDeviceName: "Default Output",
+  audioDeviceBattery: null,
+};
+
+const ZERO_LEVELS: [number, number, number, number, number] = [0, 0, 0, 0, 0];
+
+const isTauriEnv = () =>
+  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+interface RimStyle {
+  border: string;
+  outerGlow: string;
+}
+
+/**
+ * Low-tone glass rim styling:
+ * - Gemini / Antigravity active: understated translucent Gemini rainbow rim + whisper-thin glow.
+ * - Everything else (Idle, Media, Weather, Calendar, Volume, Lock-In): simple low-tone white glass cast.
+ */
+function rimStyleForState(
+  geminiRimActive: boolean,
+  isGlass: boolean,
+): RimStyle {
+  if (geminiRimActive) {
+    return {
+      border: "rgba(255, 255, 255, 0.14)",
+      outerGlow:
+        "0 0 18px rgba(96, 165, 250, 0.12), 0 0 12px rgba(167, 139, 250, 0.10), 0 0 8px rgba(244, 114, 182, 0.08)",
+    };
+  }
+  return {
+    border: isGlass ? "rgba(255, 255, 255, 0.22)" : "rgba(255, 255, 255, 0.14)",
+    outerGlow: "0 0 0 0px rgba(255,255,255,0)",
+  };
+}
+
+export function Island() {
+  const [expanded, setExpanded] = useState(false);
+  const [activeSlide, setActiveSlide] = useState<SlideId>("home");
+  const [slideDirection, setSlideDirection] = useState(0);
+  const [editingPosition, setEditingPosition] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [theme, setTheme] = useState<IslandTheme>("glass");
+  const [backdropUrl, setBackdropUrl] = useState<string | null>(null);
+  const [backdropGen, setBackdropGen] = useState(0);
+  const [calendarLoading, setCalendarLoading] = useState(false);
+
+  const [agenda, setAgenda] = useState<CalendarAgenda>(makeInitialAgenda);
+  const [activity, setActivity] = useState<ActivityState>(EMPTY_ACTIVITY);
+  const [displayedActivity, setDisplayedActivity] = useState<ActivityState>(EMPTY_ACTIVITY);
+  const [agSnapshot, setAgSnapshot] = useState<AntigravitySnapshot | null>(null);
+  const [agLoading, setAgLoading] = useState(false);
+  const [pillActiveVisible, setPillActiveVisible] = useState(false);
+  const [media, setMedia] = useState<MediaTrack>(EMPTY_MEDIA);
+  const [audio, setAudio] = useState<AudioSnapshot>(DEFAULT_AUDIO);
+  const [audioPeak, setAudioPeak] = useState(0);
+  const [audioLevels, setAudioLevels] = useState<[number, number, number, number, number]>(
+    ZERO_LEVELS,
+  );
+  const [offsets, setOffsets] = useState<WindowOffsets>({
+    marginLeft: 12,
+    marginBottom: 4,
+    positionPreset: "bottom-left",
+  });
+  const [displayInfo, setDisplayInfo] = useState<DisplayInfo | null>(null);
+  const [preferences, setPreferences] = useState<AppPreferences>({
+    preferredBrowser: "default",
+    showAntigravityTab: true,
+  });
+  const [demoMode, setDemoMode] = useState(false);
+
+  // Multi-provider Rust weather state (persisted active location, pinned cities, °F/°C)
+  const [weather, setWeather] = useState<WeatherData | null>(null);
+  const [weatherConfig, setWeatherConfig] = useState<WeatherConfig | null>(null);
+  const [weatherLoading, setWeatherLoading] = useState(false);
+  const [weatherError, setWeatherError] = useState<string | null>(null);
+
+  // Lock-In / Focus Mode state (zero idle bloat, persisted totals & reminder intervals)
+  const focus = useFocusMode(demoMode);
+
+  // Tray drag-and-drop swallow & Gmail state
+  const [trayStage, setTrayStage] = useState<TrayStage>("empty");
+  const [dragFileCount, setDragFileCount] = useState(1);
+  const [stagedFiles, setStagedFiles] = useState<TrayFileItem[]>([]);
+  const [keptFiles, setKeptFiles] = useState<TrayFileItem[]>([]);
+  const [trayProgressPct, setTrayProgressPct] = useState(0);
+  const [trayProgressPopped, setTrayProgressPopped] = useState(false);
+  const [trayProgressLabel, setTrayProgressLabel] = useState("");
+  const [lastSentUrl, setLastSentUrl] = useState<string | null>(null);
+  const [lastSentBrave, setLastSentBrave] = useState(true);
+  const [lastSentBrowserLabel, setLastSentBrowserLabel] = useState<string | undefined>(undefined);
+  const [lastSentNames, setLastSentNames] = useState<string[]>([]);
+  const [trayError, setTrayError] = useState<TrayErrorState | null>(null);
+
+  // Companion eye tracking, live reaction & organic bubble bounce state
+  const [pillHovered, setPillHovered] = useState(false);
+  const [look, setLook] = useState({ x: 0, y: 0 });
+  const [reaction, setReaction] = useState<CompanionReaction | null>(null);
+  const [bounceKey, setBounceKey] = useState(0);
+  const triggerBounce = useCallback(() => setBounceKey((k) => k + 1), []);
+  const reactionCounterRef = useRef(0);
+  const glanceClearRef = useRef<number | undefined>(undefined);
+
+  const containerRef = useRef<HTMLDivElement>(null);
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
+
+  const activeSlideRef = useRef(activeSlide);
+  activeSlideRef.current = activeSlide;
+
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+
+  const agendaConnectedRef = useRef(agenda.connected);
+  agendaConnectedRef.current = agenda.connected;
+
+  const weekStartRef = useRef(agenda.weekStart);
+  weekStartRef.current = agenda.weekStart;
+
+  const trayStageRef = useRef(trayStage);
+  trayStageRef.current = trayStage;
+
+  const trayErrorRef = useRef(trayError);
+  trayErrorRef.current = trayError;
+
+  const stagedFilesRef = useRef(stagedFiles);
+  stagedFilesRef.current = stagedFiles;
+
+  const dragActiveRef = useRef(false);
+  const expandedBeforeDragRef = useRef(false);
+  const slideBeforeDragRef = useRef<SlideId>("home");
+  const dragLeaveTimerRef = useRef<number | undefined>(undefined);
+  const trayRunIdRef = useRef(0);
+  const trayBackendPctRef = useRef(0);
+  const trayRafRef = useRef<number | undefined>(undefined);
+  const trayStageTimerRef = useRef<number | undefined>(undefined);
+  const sentAutoCollapseTimerRef = useRef<number | undefined>(undefined);
+  const lastMailTargetRef = useRef<TrayFileItem[]>([]);
+
+  const shrinkTimerRef = useRef<number | undefined>(undefined);
+  const lowMemTimerRef = useRef<number | undefined>(undefined);
+  const backdropClearTimerRef = useRef<number | undefined>(undefined);
+  const suppressBlurUntilRef = useRef(0);
+  const wheelLockRef = useRef(0);
+  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
+  const lastCaptureAtRef = useRef(0);
+
+  // Inline collapsed media pill vertical hover volume slider state
+  const [volPopoverOpen, setVolPopoverOpen] = useState(false);
+  const [volDragging, setVolDragging] = useState(false);
+  const volCloseTimerRef = useRef<number | undefined>(undefined);
+  const volTrackRef = useRef<HTMLDivElement>(null);
+  const volDraggingRef = useRef(false);
+  volDraggingRef.current = volDragging;
+
+  const triggerReaction = useCallback(
+    (kind: CompanionReaction["kind"], glanceX?: number, glanceY?: number) => {
+      reactionCounterRef.current += 1;
+      const id = reactionCounterRef.current;
+      setReaction({ id, kind, glanceX, glanceY });
+      window.clearTimeout(glanceClearRef.current);
+      if (kind === "glance") {
+        glanceClearRef.current = window.setTimeout(() => {
+          setReaction((prev) => (prev?.id === id ? null : prev));
+        }, 720);
+      }
+    },
+    [],
+  );
+
+  const refreshBackdrop = useCallback((force = false) => {
+    if (!isTauriEnv() || themeRef.current !== "glass") return;
+    const now = Date.now();
+    if (!force && now - lastCaptureAtRef.current < 180) return;
+    lastCaptureAtRef.current = now;
+    void ipc
+      .captureBackdrop()
+      .then((url) => {
+        if (!url) return;
+        setBackdropUrl((prev) => {
+          if (prev === url) return prev;
+          setBackdropGen((g) => g + 1);
+          return url;
+        });
+      })
+      .catch(() => {});
+  }, []);
+
+  const refreshAntigravity = useCallback(async (showLoading = false) => {
+    if (!isTauriEnv()) return;
+    if (showLoading) setAgLoading(true);
+    try {
+      const snap = await ipc.getAntigravitySnapshot();
+      setAgSnapshot(snap);
+    } catch {
+      // ignore transient errors
+    } finally {
+      if (showLoading) setAgLoading(false);
+    }
+  }, []);
+
+  const refreshCalendarWeek = useCallback(async (targetWeekStart?: string) => {
+    if (!isTauriEnv()) return;
+    const wk = targetWeekStart ?? weekStartRef.current;
+    setCalendarLoading(true);
+    try {
+      const next = await ipc.fetchCalendarWeek(wk);
+      setAgenda(next);
+    } catch {
+      // Surfaced via agenda.syncError from Rust.
+    } finally {
+      setCalendarLoading(false);
+    }
+  }, []);
+
+  const refreshWeather = useCallback(async (location?: WeatherLocation) => {
+    if (!isTauriEnv()) return;
+    setWeatherLoading(true);
+    setWeatherError(null);
+    try {
+      const snap = await ipc.getWeather(location);
+      setWeather(snap);
+    } catch (err) {
+      setWeatherError(
+        typeof err === "string" && err.trim()
+          ? err
+          : "Weather service unavailable",
+      );
+    } finally {
+      setWeatherLoading(false);
+    }
+  }, []);
+
+  const handleSelectWeatherLocation = useCallback(
+    async (loc: WeatherLocation) => {
+      if (!isTauriEnv()) return;
+      try {
+        const nextCfg = await ipc.setActiveWeatherLocation(loc);
+        setWeatherConfig(nextCfg);
+      } catch {
+        // continue fetching anyway
+      }
+      void refreshWeather(loc);
+    },
+    [refreshWeather],
+  );
+
+  const handleToggleWeatherPin = useCallback(async (loc: WeatherLocation) => {
+    if (!isTauriEnv()) return;
+    try {
+      const nextCfg = await ipc.togglePinWeatherLocation(loc);
+      setWeatherConfig(nextCfg);
+    } catch {
+      // ignore transient error
+    }
+  }, []);
+
+  const handleRemoveWeatherPin = useCallback(async (loc: WeatherLocation) => {
+    if (!isTauriEnv()) return;
+    try {
+      const nextCfg = await ipc.removePinnedWeatherLocation(loc);
+      setWeatherConfig(nextCfg);
+    } catch {
+      // ignore transient error
+    }
+  }, []);
+
+  const handleToggleWeatherUnit = useCallback(async (unit: WeatherUnit) => {
+    if (!isTauriEnv()) return;
+    try {
+      const nextCfg = await ipc.setWeatherUnit(unit);
+      setWeatherConfig(nextCfg);
+    } catch {
+      // ignore transient error
+    }
+  }, []);
+
+  // Load persisted weather config + initial forecast from Rust and refresh gently every 20 minutes.
+  useEffect(() => {
+    if (!isTauriEnv() || demoMode) return;
+    void ipc
+      .getWeatherConfig()
+      .then((cfg) => {
+        setWeatherConfig(cfg);
+        return refreshWeather(cfg.active);
+      })
+      .catch(() => {
+        void refreshWeather();
+      });
+    const id = window.setInterval(() => {
+      void refreshWeather();
+    }, WEATHER_REFRESH_MS);
+    return () => window.clearInterval(id);
+  }, [refreshWeather, demoMode]);
+
+  // Compute exact 5-state PillMode and push it to Rust hit-testing.
+  const isCalendarExpanded =
+    expanded && !editingPosition && activeSlide === "calendar";
+  const showActiveCapsule = pillActiveVisible || focus.lockedIn;
+  const isMediaInlinePill =
+    !expanded &&
+    !focus.lockedIn &&
+    showActiveCapsule &&
+    displayedActivity.mode !== "gemini";
+  const currentPillMode: PillMode = expanded
+    ? isCalendarExpanded
+      ? "expanded_calendar"
+      : "expanded"
+    : isMediaInlinePill
+      ? "media_pill"
+      : showActiveCapsule
+        ? "active_pill"
+        : "idle";
+
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    void ipc.setPillMode(currentPillMode);
+  }, [currentPillMode]);
+
+  // Close vertical volume popover if pill leaves media mode or expands.
+  useEffect(() => {
+    if (!isMediaInlinePill && volPopoverOpen) {
+      window.clearTimeout(volCloseTimerRef.current);
+      setVolPopoverOpen(false);
+      setVolDragging(false);
+      if (isTauriEnv()) {
+        void ipc.setVolumePopoverOpen(false, 0, 0, 0);
+      }
+    }
+  }, [isMediaInlinePill, volPopoverOpen]);
+
+  // Keep Rust hit-testing synchronized with the vertical volume line straight above the volume icon.
+  const VOL_POPOVER_WIDTH = 34;
+  const VOL_POPOVER_HEIGHT = 150;
+  const VOL_POPOVER_GAP = 8;
+  const VOL_POPOVER_X_OFFSET = ISLAND_GEOMETRY.mediaPillWidth - 44;
+
+  const openVolPopover = useCallback(() => {
+    window.clearTimeout(volCloseTimerRef.current);
+    volCloseTimerRef.current = undefined;
+    window.clearTimeout(lowMemTimerRef.current);
+    lowMemTimerRef.current = undefined;
+    window.clearTimeout(backdropClearTimerRef.current);
+    backdropClearTimerRef.current = undefined;
+    if (isTauriEnv()) {
+      void ipc.setMemoryUsageLow(false);
+      void ipc
+        .refreshAudioBluetooth()
+        .then(setAudio)
+        .catch(() => {});
+    }
+    if (!volPopoverOpen) {
+      refreshBackdrop(true);
+      setVolPopoverOpen(true);
+    }
+    if (isTauriEnv()) {
+      void ipc.setVolumePopoverOpen(
+        true,
+        VOL_POPOVER_X_OFFSET,
+        VOL_POPOVER_WIDTH,
+        VOL_POPOVER_HEIGHT + VOL_POPOVER_GAP,
+      );
+    }
+  }, [volPopoverOpen, refreshBackdrop, VOL_POPOVER_X_OFFSET]);
+
+  const scheduleCloseVolPopover = useCallback(() => {
+    if (volDraggingRef.current) return;
+    window.clearTimeout(volCloseTimerRef.current);
+    volCloseTimerRef.current = window.setTimeout(() => {
+      if (volDraggingRef.current) return;
+      setVolPopoverOpen(false);
+      if (isTauriEnv()) {
+        void ipc.setVolumePopoverOpen(false, 0, 0, 0);
+      }
+    }, 250);
+  }, []);
+
+  // Smoothly manage State 2 auto-expand + 2.5s shrink grace period.
+  useEffect(() => {
+    if (activity.mode !== "idle") {
+      window.clearTimeout(shrinkTimerRef.current);
+      shrinkTimerRef.current = undefined;
+      setDisplayedActivity(activity);
+      setPillActiveVisible(true);
+    } else if (pillActiveVisible) {
+      if (shrinkTimerRef.current === undefined) {
+        shrinkTimerRef.current = window.setTimeout(() => {
+          shrinkTimerRef.current = undefined;
+          setPillActiveVisible(false);
+          setDisplayedActivity(EMPTY_ACTIVITY);
+        }, SHRINK_GRACE_MS);
+      }
+    }
+  }, [activity, pillActiveVisible]);
+
+  useEffect(() => {
+    return () => {
+      window.clearTimeout(shrinkTimerRef.current);
+      window.clearTimeout(lowMemTimerRef.current);
+      window.clearTimeout(backdropClearTimerRef.current);
+      window.clearTimeout(glanceClearRef.current);
+      window.clearTimeout(volCloseTimerRef.current);
+      window.clearTimeout(dragLeaveTimerRef.current);
+      window.clearTimeout(trayStageTimerRef.current);
+      window.clearTimeout(sentAutoCollapseTimerRef.current);
+      if (trayRafRef.current !== undefined) cancelAnimationFrame(trayRafRef.current);
+    };
+  }, []);
+
+  // Automatically release expanded backdrop URL after collapse finishes and switch WebView2
+  // to LOW memory target level ~2s after returning to collapsed idle.
+  const trayBusy =
+    trayStage === "hover" ||
+    trayStage === "gulping" ||
+    trayStage === "processing" ||
+    trayStage === "uploading";
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    if (expanded || pillHovered || volPopoverOpen || trayBusy) {
+      window.clearTimeout(lowMemTimerRef.current);
+      lowMemTimerRef.current = undefined;
+      window.clearTimeout(backdropClearTimerRef.current);
+      backdropClearTimerRef.current = undefined;
+      void ipc.setMemoryUsageLow(false);
+      return;
+    }
+
+    backdropClearTimerRef.current = window.setTimeout(() => {
+      setBackdropUrl(null);
+    }, 420);
+
+    lowMemTimerRef.current = window.setTimeout(() => {
+      void ipc.setMemoryUsageLow(true);
+    }, 2000);
+
+    return () => {
+      window.clearTimeout(backdropClearTimerRef.current);
+      window.clearTimeout(lowMemTimerRef.current);
+    };
+  }, [expanded, pillHovered, volPopoverOpen, trayBusy]);
+
+  // On-demand Antigravity snapshot: fetch ONLY when the tab is open; poll ONLY while actively running.
+  const antigravityRunning = Boolean(
+    activity.processActive && activity.processLabel === "Antigravity",
+  );
+  useEffect(() => {
+    if (!expanded || activeSlide !== "antigravity" || !isTauriEnv() || demoMode) return;
+    void refreshAntigravity(!agSnapshot);
+    if (!antigravityRunning) return;
+    const id = window.setInterval(() => {
+      void refreshAntigravity(false);
+    }, 2500);
+    return () => window.clearInterval(id);
+  }, [expanded, activeSlide, antigravityRunning, refreshAntigravity, demoMode]);
+
+  // Smooth simulated visualizer loop exclusively while in Demo Mode.
+  useEffect(() => {
+    if (!demoMode) return;
+    let phase = 0;
+    const id = window.setInterval(() => {
+      phase += 0.24;
+      const b0 = 0.26 + Math.abs(Math.sin(phase * 1.1)) * 0.56;
+      const b1 = 0.34 + Math.abs(Math.sin(phase * 1.55 + 0.9)) * 0.58;
+      const b2 = 0.4 + Math.abs(Math.sin(phase * 1.9 + 1.8)) * 0.55;
+      const b3 = 0.3 + Math.abs(Math.sin(phase * 1.35 + 2.6)) * 0.54;
+      const b4 = 0.22 + Math.abs(Math.sin(phase * 0.95 + 3.4)) * 0.48;
+      setAudioLevels([b0, b1, b2, b3, b4]);
+      setAudioPeak(Math.max(b0, b1, b2, b3, b4));
+    }, 85);
+    return () => window.clearInterval(id);
+  }, [demoMode]);
+
+  const applyDemoData = useCallback(() => {
+    setAgenda(buildDemoAgenda());
+    setActivity(DEMO_ACTIVITY);
+    setDisplayedActivity(DEMO_ACTIVITY);
+    setPillActiveVisible(true);
+    setMedia(DEMO_MEDIA);
+    setAudio(DEMO_AUDIO);
+    setWeatherConfig(DEMO_WEATHER_CONFIG);
+    setWeather(buildDemoWeather());
+    setAgSnapshot(DEMO_ANTIGRAVITY_SNAPSHOT);
+  }, []);
+
+  // Hydrate initial state, reveal window after first paint, and capture initial backdrop.
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+
+    const hydrate = async () => {
+      const isDemo = await ipc.getDemoMode().catch(() => false);
+      if (isDemo) {
+        setDemoMode(true);
+        applyDemoData();
+        await Promise.allSettled([
+          ipc.getDisplayInfo().then(setDisplayInfo),
+        ]);
+      } else {
+        await Promise.allSettled([
+          ipc.getTodayAgenda().then(setAgenda),
+          ipc.getActivityState().then((st) => {
+            setActivity(st);
+            if (st.mode !== "idle") {
+              setDisplayedActivity(st);
+              setPillActiveVisible(true);
+            }
+            if (st.media) setMedia(st.media);
+          }),
+          ipc.getMediaState().then(setMedia),
+          ipc.getAudioState().then(setAudio),
+          ipc.loadTrayFiles().then(setKeptFiles),
+          ipc.getWindowOffsets().then(setOffsets),
+          ipc.getDisplayInfo().then(setDisplayInfo),
+          ipc.getPreferences().then(setPreferences),
+          ipc.getTheme().then((t) => {
+            const next: IslandTheme = t === "obsidian" ? "obsidian" : "glass";
+            themeRef.current = next;
+            setTheme(next);
+          }),
+        ]);
+      }
+      requestAnimationFrame(() => {
+        void ipc.markReady().then(() => {
+          requestAnimationFrame(() => refreshBackdrop(true));
+        });
+      });
+    };
+
+    void hydrate();
+
+    const onResize = () => refreshBackdrop(true);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [refreshBackdrop, applyDemoData]);
+
+  // Gentle 5-minute Google Calendar polling when connected.
+  useEffect(() => {
+    if (!isTauriEnv() || !agenda.connected || demoMode) return;
+    const id = window.setInterval(() => {
+      void ipc
+        .fetchCalendarWeek(weekStartRef.current)
+        .then(setAgenda)
+        .catch(() => {});
+    }, CALENDAR_POLL_MS);
+    return () => window.clearInterval(id);
+  }, [agenda.connected, demoMode]);
+
+  const expand = useCallback(() => {
+    suppressBlurUntilRef.current = Date.now() + 260;
+    window.clearTimeout(lowMemTimerRef.current);
+    window.clearTimeout(backdropClearTimerRef.current);
+    if (isTauriEnv()) {
+      void ipc.setMemoryUsageLow(false);
+      void ipc
+        .refreshAudioBluetooth()
+        .then(setAudio)
+        .catch(() => {});
+    }
+    refreshBackdrop(true);
+    setEditingPosition(false);
+    setMenuOpen(false);
+    setExpanded(true);
+    if (isTauriEnv()) {
+      void ipc.setPillMode(
+        activeSlideRef.current === "calendar" ? "expanded_calendar" : "expanded",
+      );
+    }
+  }, [refreshBackdrop]);
+
+  const collapse = useCallback(() => {
+    window.clearTimeout(sentAutoCollapseTimerRef.current);
+    sentAutoCollapseTimerRef.current = undefined;
+    window.clearTimeout(dragLeaveTimerRef.current);
+    dragLeaveTimerRef.current = undefined;
+    dragActiveRef.current = false;
+    setEditingPosition(false);
+    setMenuOpen(false);
+    setExpanded(false);
+    setLook({ x: 0, y: 0 });
+    if (trayStageRef.current === "sent" || trayStageRef.current === "hover") {
+      setTrayStage(stagedFilesRef.current.length > 0 ? "ready" : "empty");
+    }
+    if (isTauriEnv()) {
+      void ipc.setDragActive(false);
+      void ipc.setPillMode(
+        isMediaInlinePill
+          ? "media_pill"
+          : pillActiveVisible || focus.lockedIn
+            ? "active_pill"
+            : "idle",
+      );
+    }
+  }, [isMediaInlinePill, pillActiveVisible, focus.lockedIn]);
+
+  const stopTrayTimers = useCallback(() => {
+    window.clearTimeout(trayStageTimerRef.current);
+    trayStageTimerRef.current = undefined;
+    window.clearTimeout(sentAutoCollapseTimerRef.current);
+    sentAutoCollapseTimerRef.current = undefined;
+    if (trayRafRef.current !== undefined) {
+      cancelAnimationFrame(trayRafRef.current);
+      trayRafRef.current = undefined;
+    }
+  }, []);
+
+  const handleDroppedPaths = useCallback(
+    (paths: string[]) => {
+      if (paths.length === 0) {
+        setTrayStage(stagedFilesRef.current.length > 0 ? "ready" : "empty");
+        return;
+      }
+
+      stopTrayTimers();
+      trayRunIdRef.current += 1;
+      const runId = trayRunIdRef.current;
+
+      const label =
+        paths.length === 1
+          ? `Adding ${baseNameFromPath(paths[0])}`
+          : `Adding ${paths.length} files`;
+
+      setDragFileCount(paths.length);
+      setTrayError(null);
+      setTrayProgressPopped(false);
+      setTrayProgressPct(0);
+      setTrayProgressLabel(label);
+      trayBackendPctRef.current = 0;
+      setTrayStage("gulping");
+      setActiveSlide("tray");
+      setExpanded(true);
+      triggerBounce();
+
+      const stagePromise = ipc.stageTrayFiles(paths).catch((err) => ({
+        files: [] as TrayFileItem[],
+        totalBytes: 0,
+        overLimit: false,
+        gmailConnected: agendaConnectedRef.current,
+        gmailScopeGranted: false,
+        hasSavedOAuthClient: false,
+        error: typeof err === "string" ? err : "Couldn't read those files.",
+      }));
+
+      // Stage 2 -> Stage 3 after smooth 600ms swallow gulp beat.
+      trayStageTimerRef.current = window.setTimeout(() => {
+        if (trayRunIdRef.current !== runId) return;
+        setTrayStage("processing");
+
+        const startAt = performance.now();
+        const MIN_MS = 1150;
+        let resolved: Awaited<ReturnType<typeof ipc.stageTrayFiles>> | null = null;
+        void stagePromise.then((res) => {
+          resolved = res;
+          trayBackendPctRef.current = 100;
+        });
+
+        const tick = (now: number) => {
+          if (trayRunIdRef.current !== runId) return;
+          const t = Math.min(1, (now - startAt) / MIN_MS);
+          const eased = (1 - Math.pow(1 - t, 2.4)) * 100;
+          const backendCap = resolved ? 100 : Math.max(12, trayBackendPctRef.current);
+          const nextPct = Math.min(eased, backendCap);
+          setTrayProgressPct(nextPct);
+
+          if (t >= 1 && resolved !== null) {
+            setTrayProgressPct(100);
+
+            if (resolved.overLimit) {
+              setStagedFiles(resolved.files);
+              setTrayError({
+                kind: "over_limit",
+                headline: "Over Gmail's 25 MB limit",
+                detail: `${formatBytes(resolved.totalBytes)} total · max 25 MB`,
+              });
+              setTrayStage("error");
+              return;
+            }
+
+            if (resolved.error || resolved.files.length === 0) {
+              setStagedFiles([]);
+              setTrayError({
+                kind: "read_error",
+                headline: "Couldn't add file",
+                detail: resolved.error ?? "No readable files found.",
+              });
+              setTrayStage("error");
+              return;
+            }
+
+            // Stage 3 100% pop beat (~460ms): mini-orb grows to 38px with contented eyes & ✓ badge.
+            setTrayProgressPopped(true);
+            setStagedFiles(resolved.files);
+            trayStageTimerRef.current = window.setTimeout(() => {
+              if (trayRunIdRef.current !== runId) return;
+              setTrayProgressPopped(false);
+              setTrayStage("ready");
+            }, 460);
+            return;
+          }
+
+          trayRafRef.current = requestAnimationFrame(tick);
+        };
+
+        trayRafRef.current = requestAnimationFrame(tick);
+      }, 600);
+    },
+    [stopTrayTimers, triggerBounce],
+  );
+
+  const handleMailInBrave = useCallback(
+    (overrideFiles?: TrayFileItem[]) => {
+      const files = overrideFiles ?? stagedFilesRef.current;
+      if (files.length === 0 || !isTauriEnv()) return;
+
+      stopTrayTimers();
+      trayRunIdRef.current += 1;
+      const runId = trayRunIdRef.current;
+
+      lastMailTargetRef.current = files;
+      setStagedFiles(files);
+      setTrayError(null);
+      setTrayProgressPopped(false);
+      setTrayProgressPct(0);
+      setTrayProgressLabel("Attaching to Gmail...");
+      trayBackendPctRef.current = 4;
+      setTrayStage("uploading");
+      suppressBlurUntilRef.current = Date.now() + 800;
+
+      const uploadPromise = ipc
+        .createGmailDraftInBrave(files.map((f) => f.path))
+        .catch((err) => ({
+          ok: false,
+          draftId: null,
+          messageId: null,
+          url: null,
+          openedInBrave: false,
+          errorCode: "upload_failed" as const,
+          errorMessage: typeof err === "string" ? err : "Upload failed.",
+          fileNames: files.map((f) => f.name),
+        }));
+
+      let resolved: Awaited<ReturnType<typeof ipc.createGmailDraftInBrave>> | null = null;
+      void uploadPromise.then((res) => {
+        resolved = res;
+        if (res.ok) trayBackendPctRef.current = 100;
+      });
+
+      const startAt = performance.now();
+      let displayPct = 0;
+
+      const tick = (now: number) => {
+        if (trayRunIdRef.current !== runId) return;
+        const elapsed = now - startAt;
+        const target = resolved?.ok
+          ? 100
+          : Math.min(95, Math.max(displayPct, trayBackendPctRef.current));
+        displayPct += (target - displayPct) * (resolved?.ok ? 0.24 : 0.14);
+        if (Math.abs(target - displayPct) < 0.4) displayPct = target;
+        setTrayProgressPct(Math.min(100, displayPct));
+
+        if (resolved !== null) {
+          if (!resolved.ok) {
+            const code = resolved.errorCode ?? "upload_failed";
+            const headline =
+              code === "over_limit"
+                ? "Over Gmail's 25 MB limit"
+                : code === "missing_scope"
+                  ? "Gmail permission needed"
+                  : code === "not_connected"
+                    ? "Connect Google for Gmail"
+                    : code === "file_missing"
+                      ? "File not found"
+                      : "Couldn't create draft";
+            setTrayError({
+              kind: code,
+              headline,
+              detail:
+                resolved.errorMessage ??
+                (code === "over_limit" ? "max 25 MB per Gmail draft" : undefined),
+            });
+            setTrayStage("error");
+            return;
+          }
+
+          if (displayPct >= 99.2 && elapsed >= 550) {
+            setTrayProgressPct(100);
+            setTrayProgressPopped(true);
+            setLastSentUrl(resolved.url);
+            setLastSentBrave(resolved.openedInBrave);
+            setLastSentBrowserLabel(resolved.browserLabel || undefined);
+            setLastSentNames(
+              resolved.fileNames.length > 0
+                ? resolved.fileNames
+                : files.map((f) => f.name),
+            );
+            // Clear staged only if the user wasn't mailing from the kept shelf directly.
+            setStagedFiles([]);
+            trayStageTimerRef.current = window.setTimeout(() => {
+              if (trayRunIdRef.current !== runId) return;
+              setTrayProgressPopped(false);
+              setTrayStage("sent");
+              triggerBounce();
+              triggerReaction("happy");
+              window.clearTimeout(sentAutoCollapseTimerRef.current);
+              sentAutoCollapseTimerRef.current = window.setTimeout(() => {
+                if (trayStageRef.current === "sent") {
+                  collapse();
+                }
+              }, 6000);
+            }, 420);
+            return;
+          }
+        }
+
+        trayRafRef.current = requestAnimationFrame(tick);
+      };
+
+      trayRafRef.current = requestAnimationFrame(tick);
+    },
+    [collapse, stopTrayTimers, triggerBounce, triggerReaction],
+  );
+
+  const handleKeepStaged = useCallback(() => {
+    const items = stagedFilesRef.current;
+    if (items.length === 0) {
+      setTrayStage("empty");
+      return;
+    }
+    setTrayError(null);
+    setStagedFiles([]);
+    setTrayStage("empty");
+    triggerBounce();
+    if (isTauriEnv() && !demoMode) {
+      void ipc.saveKeptTrayFiles(items).then(setKeptFiles);
+    } else {
+      setKeptFiles((prev) => [...items, ...prev]);
+    }
+  }, [triggerBounce, demoMode]);
+
+  const handleDismissStaged = useCallback(() => {
+    stopTrayTimers();
+    trayRunIdRef.current += 1;
+    setTrayError(null);
+    setTrayProgressPopped(false);
+    setStagedFiles([]);
+    setTrayStage("empty");
+  }, [stopTrayTimers]);
+
+  const handleOpenDraftAgain = useCallback(() => {
+    window.clearTimeout(sentAutoCollapseTimerRef.current);
+    sentAutoCollapseTimerRef.current = undefined;
+    if (lastSentUrl && isTauriEnv()) {
+      void ipc.openGmailDraftInBrave(lastSentUrl);
+    }
+  }, [lastSentUrl]);
+
+  const handleTrayDone = useCallback(() => {
+    window.clearTimeout(sentAutoCollapseTimerRef.current);
+    sentAutoCollapseTimerRef.current = undefined;
+    setTrayStage("empty");
+    collapse();
+  }, [collapse]);
+
+  const handleReconnectGoogleForGmail = useCallback(() => {
+    if (!isTauriEnv()) return;
+    suppressBlurUntilRef.current = Date.now() + 2500;
+    void ipc
+      .reconnectGoogleForGmail()
+      .then(setAgenda)
+      .catch(() => {
+        setActiveSlide("calendar");
+      });
+  }, []);
+
+  const handleOpenKeptFile = useCallback((path: string) => {
+    if (isTauriEnv()) void ipc.openTrayFile(path);
+  }, []);
+
+  const handleRevealKeptFile = useCallback((path: string) => {
+    if (isTauriEnv()) void ipc.revealTrayFile(path);
+  }, []);
+
+  const handleRemoveKeptFile = useCallback((id: string) => {
+    if (isTauriEnv() && !demoMode) {
+      void ipc.removeTrayFile(id).then(setKeptFiles);
+    } else {
+      setKeptFiles((prev) => prev.filter((f) => f.id !== id));
+    }
+  }, [demoMode]);
+
+  const handleClearKeptFiles = useCallback(() => {
+    if (isTauriEnv() && !demoMode) {
+      void ipc.clearTrayFiles().then(setKeptFiles);
+    } else {
+      setKeptFiles([]);
+    }
+  }, [demoMode]);
+
+  // Bind Tauri native events (including WebView2 OS file drag-and-drop).
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    const unlisteners: Array<() => void> = [];
+
+    const bind = async () => {
+      unlisteners.push(
+        await getCurrentWebview().onDragDropEvent((event) => {
+          const payload = event.payload;
+          if (payload.type === "enter") {
+            window.clearTimeout(dragLeaveTimerRef.current);
+            dragLeaveTimerRef.current = undefined;
+            window.clearTimeout(sentAutoCollapseTimerRef.current);
+            sentAutoCollapseTimerRef.current = undefined;
+            if (!dragActiveRef.current) {
+              expandedBeforeDragRef.current = expandedRef.current;
+              slideBeforeDragRef.current = activeSlideRef.current;
+            }
+            dragActiveRef.current = true;
+            void ipc.setDragActive(true);
+            void ipc.setMemoryUsageLow(false);
+            refreshBackdrop(true);
+            setEditingPosition(false);
+            setMenuOpen(false);
+            setDragFileCount(Math.max(1, payload.paths.length));
+            setTrayError(null);
+            setActiveSlide("tray");
+            setTrayStage("hover");
+            setExpanded(true);
+          } else if (payload.type === "over") {
+            const dpr = window.devicePixelRatio || 1;
+            const lx = payload.position.x / dpr;
+            const ly = payload.position.y / dpr;
+            const cardCx = ISLAND_GEOMETRY.padLeft + ISLAND_GEOMETRY.panelWidth / 2;
+            const cardCy =
+              window.innerHeight -
+              ISLAND_GEOMETRY.padBottom -
+              ISLAND_GEOMETRY.panelHeight / 2;
+            setLook({
+              x: Math.max(-1, Math.min(1, (lx - cardCx) / 240)),
+              y: Math.max(-1, Math.min(1, (ly - cardCy) / 140)),
+            });
+          } else if (payload.type === "drop") {
+            window.clearTimeout(dragLeaveTimerRef.current);
+            dragLeaveTimerRef.current = undefined;
+            dragActiveRef.current = false;
+            void ipc.setDragActive(false);
+            void ipc.setPillMode("expanded");
+            handleDroppedPaths(payload.paths);
+          } else if (payload.type === "leave") {
+            window.clearTimeout(dragLeaveTimerRef.current);
+            dragLeaveTimerRef.current = window.setTimeout(() => {
+              if (!dragActiveRef.current) return;
+              dragActiveRef.current = false;
+              void ipc.setDragActive(false);
+              if (!expandedBeforeDragRef.current) {
+                setExpanded(false);
+                setTrayStage(stagedFilesRef.current.length > 0 ? "ready" : "empty");
+              } else {
+                setActiveSlide(slideBeforeDragRef.current);
+                setTrayStage(stagedFilesRef.current.length > 0 ? "ready" : "empty");
+              }
+            }, 100);
+          }
+        }),
+      );
+      unlisteners.push(
+        await listen<TrayProgressPayload>("tray_progress", (event) => {
+          const { phase, percent } = event.payload;
+          if (phase === "stage" || phase === "upload") {
+            trayBackendPctRef.current = Math.max(trayBackendPctRef.current, percent);
+          }
+        }),
+      );
+      unlisteners.push(
+        await listen<ActivityState>("activity_state", (event) => {
+          const next = event.payload;
+          setActivity(next);
+          if (next.media) setMedia(next.media);
+        }),
+      );
+      unlisteners.push(
+        await listen("antigravity_signal", () => {
+          if (expandedRef.current && activeSlideRef.current === "antigravity") {
+            void refreshAntigravity(false);
+          }
+        }),
+      );
+      unlisteners.push(
+        await listen<MediaTrack>("media_state", (event) => {
+          setMedia(event.payload.hasSession ? event.payload : EMPTY_MEDIA);
+        }),
+      );
+      unlisteners.push(
+        await listen<AudioSnapshot>("audio_state", (event) => {
+          setAudio(event.payload);
+        }),
+      );
+      unlisteners.push(
+        await listen<AudioLevelPayload>("audio_level", (event) => {
+          const alpha = 0.24;
+          setAudioPeak((prev) => prev * (1 - alpha) + event.payload.peak * alpha);
+          setAudioLevels((prev) => [
+            prev[0] * (1 - alpha) + event.payload.levels[0] * alpha,
+            prev[1] * (1 - alpha) + event.payload.levels[1] * alpha,
+            prev[2] * (1 - alpha) + event.payload.levels[2] * alpha,
+            prev[3] * (1 - alpha) + event.payload.levels[3] * alpha,
+            prev[4] * (1 - alpha) + event.payload.levels[4] * alpha,
+          ]);
+        }),
+      );
+      unlisteners.push(
+        await listen("island-blur", () => {
+          if (!expandedRef.current) return;
+          if (dragActiveRef.current) return;
+          if (Date.now() < suppressBlurUntilRef.current) return;
+          // Keep the pill open while pasting OAuth Client ID / Secret on the Calendar setup screen.
+          if (activeSlideRef.current === "calendar" && !agendaConnectedRef.current) {
+            return;
+          }
+          // Keep Tray open during drag hover, swallow, upload, or Brave confirmation beat.
+          if (
+            activeSlideRef.current === "tray" &&
+            (trayStageRef.current === "hover" ||
+              trayStageRef.current === "gulping" ||
+              trayStageRef.current === "processing" ||
+              trayStageRef.current === "uploading" ||
+              trayStageRef.current === "sent")
+          ) {
+            return;
+          }
+          collapse();
+        }),
+      );
+      unlisteners.push(
+        await listen("island-force-collapse", () => {
+          setEditingPosition(false);
+          setMenuOpen(false);
+          setExpanded(false);
+        }),
+      );
+      unlisteners.push(
+        await listen<WindowOffsets>("open-position-editor", (event) => {
+          suppressBlurUntilRef.current = Date.now() + 420;
+          refreshBackdrop(true);
+          setOffsets(event.payload);
+          setMenuOpen(false);
+          setEditingPosition(true);
+          setExpanded(true);
+        }),
+      );
+      unlisteners.push(
+        await listen<string>("island-theme-changed", (event) => {
+          const next: IslandTheme =
+            event.payload === "obsidian" ? "obsidian" : "glass";
+          themeRef.current = next;
+          setTheme(next);
+          if (next === "glass") refreshBackdrop(true);
+        }),
+      );
+      unlisteners.push(
+        await listen("island-refresh-backdrop", () => {
+          refreshBackdrop(true);
+        }),
+      );
+      unlisteners.push(
+        await listen("calendar-updated", () => {
+          void ipc.getTodayAgenda().then((next) => {
+            setAgenda(next);
+            if (
+              next.connected &&
+              next.gmailScopeGranted &&
+              trayStageRef.current === "error" &&
+              (trayErrorRef.current?.kind === "missing_scope" ||
+                trayErrorRef.current?.kind === "not_connected")
+            ) {
+              setTrayError(null);
+              setTrayStage(stagedFilesRef.current.length > 0 ? "ready" : "empty");
+            }
+          });
+        }),
+      );
+    };
+
+    void bind();
+    return () => {
+      for (const unlisten of unlisteners) unlisten();
+    };
+  }, [collapse, handleDroppedPaths, refreshBackdrop, refreshAntigravity]);
+
+  // Escape collapses the panel smoothly (or closes menu / position editor first).
+  useEffect(() => {
+    if (!expanded) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (menuOpen) {
+          setMenuOpen(false);
+        } else if (editingPosition) {
+          setEditingPosition(false);
+        } else {
+          collapse();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [expanded, menuOpen, editingPosition, collapse]);
+
+  // Pointer tracking for eyes.
+  const handleContainerPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    setLook({
+      x: Math.max(-1, Math.min(1, (e.clientX - cx) / (rect.width * 0.45))),
+      y: Math.max(-1, Math.min(1, (e.clientY - cy) / (rect.height * 0.55))),
+    });
+  };
+
+  const handleContainerPointerLeave = () => {
+    setPillHovered(false);
+    setLook({ x: 0, y: 0 });
+  };
+
+  const toggleTheme = useCallback(() => {
+    const next: IslandTheme = theme === "glass" ? "obsidian" : "glass";
+    themeRef.current = next;
+    setTheme(next);
+    if (next === "glass") refreshBackdrop(true);
+    if (isTauriEnv()) void ipc.setTheme(next);
+  }, [theme, refreshBackdrop]);
+
+  const visibleNavItems = preferences.showAntigravityTab
+    ? NAV_ITEMS
+    : NAV_ITEMS.filter((n) => n.id !== "antigravity");
+  const visibleSlideOrder = preferences.showAntigravityTab
+    ? SLIDE_ORDER
+    : SLIDE_ORDER.filter((id) => id !== "antigravity");
+
+  const goToSlide = useCallback(
+    (target: SlideId) => {
+      setEditingPosition(false);
+      setMenuOpen(false);
+      triggerBounce();
+      const navItem = visibleNavItems.find((n) => n.id === target);
+      if (navItem) {
+        triggerReaction("glance", navItem.glanceX, -0.1);
+      }
+      const fromIdx = visibleSlideOrder.indexOf(activeSlide);
+      const toIdx = visibleSlideOrder.indexOf(target);
+      if (fromIdx === toIdx) return;
+      setSlideDirection(toIdx > fromIdx ? 1 : -1);
+      setActiveSlide(target);
+    },
+    [activeSlide, triggerReaction, triggerBounce, visibleNavItems, visibleSlideOrder],
+  );
+
+  const stepSlide = useCallback(
+    (delta: 1 | -1) => {
+      const idx = visibleSlideOrder.indexOf(activeSlide);
+      const nextIdx = Math.max(0, Math.min(visibleSlideOrder.length - 1, idx + delta));
+      if (nextIdx !== idx) {
+        const target = visibleSlideOrder[nextIdx];
+        setSlideDirection(delta);
+        setActiveSlide(target);
+      }
+    },
+    [activeSlide, visibleSlideOrder],
+  );
+
+  const handleWheel = (e: WheelEvent<HTMLDivElement>) => {
+    if (!expanded || editingPosition || menuOpen) return;
+    const now = Date.now();
+    if (now < wheelLockRef.current) return;
+
+    const absX = Math.abs(e.deltaX);
+    const absY = Math.abs(e.deltaY);
+
+    if (absY > absX) {
+      const target = e.target as HTMLElement | null;
+      const scroller = target?.closest('[data-scrollable="true"]') as HTMLElement | null;
+      if (scroller && scroller.scrollHeight > scroller.clientHeight + 2) {
+        return;
+      }
+    }
+
+    const dominant = absX >= absY ? e.deltaX : e.deltaY;
+    if (Math.abs(dominant) < 16) return;
+
+    wheelLockRef.current = now + 260;
+    stepSlide(dominant > 0 ? 1 : -1);
+  };
+
+  const handleSlidePointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (editingPosition || menuOpen) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('[data-no-swipe="true"], button, input, a')) return;
+    swipeStartRef.current = { x: e.clientX, y: e.clientY };
+  };
+
+  const handleSlidePointerUp = (e: PointerEvent<HTMLDivElement>) => {
+    const start = swipeStartRef.current;
+    swipeStartRef.current = null;
+    if (!start) return;
+    const dx = e.clientX - start.x;
+    const dy = e.clientY - start.y;
+    if (Math.abs(dx) > 52 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      stepSlide(dx < 0 ? 1 : -1);
+    }
+  };
+
+  const handleGeminiLaunch = () => {
+    triggerBounce();
+    triggerReaction("happy");
+    setMenuOpen(false);
+    if (isTauriEnv()) {
+      void ipc.launchOrFocusGemini().catch((err) => {
+        console.error("Failed to launch Gemini:", err);
+      });
+    }
+  };
+
+  const handleFocusAntigravity = () => {
+    if (isTauriEnv()) {
+      void ipc.focusAntigravityWindow();
+    }
+  };
+
+  const handleSelectWorkspace = (path: string) => {
+    if (!isTauriEnv()) return;
+    setAgLoading(true);
+    void ipc
+      .selectAntigravityWorkspace(path)
+      .then(setAgSnapshot)
+      .finally(() => setAgLoading(false));
+  };
+
+  const handlePickFolder = () => {
+    if (!isTauriEnv()) return;
+    suppressBlurUntilRef.current = Date.now() + 5000;
+    void ipc.pickWorkspaceFolder().then((snap) => {
+      if (snap) setAgSnapshot(snap);
+    });
+  };
+
+  const handleQuit = () => {
+    if (isTauriEnv()) {
+      void ipc.quitApp();
+    }
+  };
+
+  // Calendar handlers
+  const handleSignIn = (clientId: string, clientSecret: string) => {
+    suppressBlurUntilRef.current = Date.now() + 2000;
+    if (isTauriEnv()) {
+      void ipc.startGoogleSignIn(clientId, clientSecret).then(setAgenda);
+    }
+  };
+
+  const handleCancelSignIn = () => {
+    if (isTauriEnv()) {
+      void ipc.cancelGoogleSignIn().then(setAgenda);
+    }
+  };
+
+  const handleDisconnect = () => {
+    if (isTauriEnv()) {
+      void ipc.disconnectGoogleCalendar().then(setAgenda);
+    }
+  };
+
+  const handleAddTask = (title: string, date: string) => {
+    if (isTauriEnv()) {
+      void ipc.addCalendarTask(title, date).then(setAgenda);
+    }
+  };
+
+  const handleToggleTask = (id: string) => {
+    if (isTauriEnv()) {
+      void ipc.toggleCalendarTask(id).then(setAgenda);
+    }
+  };
+
+  const handleTaskCompleted = useCallback(() => {
+    triggerBounce();
+    triggerReaction("happy");
+  }, [triggerReaction, triggerBounce]);
+
+  const handleDeleteTask = (id: string) => {
+    if (isTauriEnv()) {
+      void ipc.deleteCalendarTask(id).then(setAgenda);
+    }
+  };
+
+  const handleOpenExternal = (url: string) => {
+    if (isTauriEnv()) {
+      void ipc.openExternalUrl(url);
+    }
+  };
+
+  // Media handlers
+  const handlePlayPause = () => {
+    if (isTauriEnv()) {
+      void ipc.mediaPlayPause().then(setMedia);
+    } else {
+      setMedia((prev) => ({ ...prev, isPlaying: !prev.isPlaying }));
+    }
+  };
+
+  const handleNext = () => {
+    if (isTauriEnv()) void ipc.mediaNext().then(setMedia);
+  };
+
+  const handlePrevious = () => {
+    if (isTauriEnv()) void ipc.mediaPrevious().then(setMedia);
+  };
+
+  const handleSeek = (positionMs: number) => {
+    setMedia((prev) => ({
+      ...prev,
+      positionMs,
+      positionSecs: Math.floor(positionMs / 1000),
+    }));
+    if (isTauriEnv()) {
+      void ipc.mediaSeek(positionMs).then(setMedia);
+    }
+  };
+
+  const handleTickPosition = useCallback((positionMs: number) => {
+    setMedia((prev) => ({
+      ...prev,
+      positionMs,
+      positionSecs: Math.floor(positionMs / 1000),
+    }));
+  }, []);
+
+  // Audio handlers
+  const handleSetVolume = (percent: number) => {
+    const clamped = Math.max(0, Math.min(150, Math.round(percent)));
+    setAudio((prev) => {
+      const effective = clamped > 100 && !prev.boostAvailable ? 100 : clamped;
+      return {
+        ...prev,
+        volumePercent: effective,
+        boostActive: effective > 100 && prev.boostAvailable,
+        boostDb:
+          effective > 100 && prev.boostAvailable
+            ? Math.round((((effective - 100) / 50) * 12) * 10) / 10
+            : 0,
+        muted: effective > 0 ? false : prev.muted,
+      };
+    });
+    if (isTauriEnv()) {
+      void ipc.setVolume(clamped).then(setAudio);
+    }
+  };
+
+  const handleToggleMute = () => {
+    setAudio((prev) => ({ ...prev, muted: !prev.muted }));
+    if (isTauriEnv()) {
+      void ipc.toggleMute().then(setAudio);
+    }
+  };
+
+  const handleOffsetChange = (
+    marginLeft: number,
+    marginBottom: number,
+    positionPreset?: PositionPreset,
+  ) => {
+    const nextPreset: PositionPreset =
+      positionPreset ?? (offsets.positionPreset === "bottom-right" ? "bottom-right" : "bottom-left");
+    setOffsets({ marginLeft, marginBottom, positionPreset: nextPreset });
+    if (isTauriEnv()) {
+      void ipc.setWindowOffsets(marginLeft, marginBottom, nextPreset).then((next) => {
+        setOffsets(next);
+        refreshBackdrop(true);
+      });
+    }
+  };
+
+  const handleOffsetReset = () => {
+    if (isTauriEnv()) {
+      void ipc.resetWindowOffsets().then((next) => {
+        setOffsets(next);
+        refreshBackdrop(true);
+      });
+    } else {
+      setOffsets({ marginLeft: 12, marginBottom: 4, positionPreset: "bottom-left" });
+    }
+  };
+
+  const handlePreferencesChange = (patch: Partial<AppPreferences>) => {
+    const merged: AppPreferences = {
+      preferredBrowser: patch.preferredBrowser ?? preferences.preferredBrowser,
+      showAntigravityTab: patch.showAntigravityTab ?? preferences.showAntigravityTab,
+    };
+    setPreferences(merged);
+    if (!merged.showAntigravityTab && activeSlide === "antigravity") {
+      setActiveSlide("home");
+    }
+    if (isTauriEnv() && !demoMode) {
+      void ipc
+        .setPreferences(merged.preferredBrowser, merged.showAntigravityTab)
+        .then(setPreferences)
+        .catch(() => {});
+    }
+  };
+
+  const isGlass = theme === "glass";
+  const isAntigravityRim = antigravityRunning || activity.mode === "gemini";
+
+  const rim = rimStyleForState(isAntigravityRim, isGlass);
+  const liveAudioActive = activity.audioActive || activity.isPlaying || audioPeak > 0.02;
+
+  const targetWidth = expanded
+    ? isCalendarExpanded
+      ? ISLAND_GEOMETRY.calendarPanelWidth
+      : ISLAND_GEOMETRY.panelWidth
+    : isMediaInlinePill
+      ? ISLAND_GEOMETRY.mediaPillWidth
+      : showActiveCapsule
+        ? ISLAND_GEOMETRY.activePillWidth
+        : ISLAND_GEOMETRY.idlePillWidth;
+  const targetHeight = expanded
+    ? isCalendarExpanded
+      ? ISLAND_GEOMETRY.calendarPanelHeight
+      : ISLAND_GEOMETRY.panelHeight
+    : ISLAND_GEOMETRY.pillHeight;
+  const targetRadius = expanded ? 28 : 20;
+
+  // Low-tone clear color-neutral frosted glass bevel with subtle top specular cast.
+  const containerShadow = isGlass
+    ? `inset 0 1px 0 rgba(255,255,255,0.08), inset 0 -1px 0 rgba(255,255,255,0.06), ${rim.outerGlow}, 0 12px 32px rgba(0,0,0,0.32), 0 3px 10px rgba(0,0,0,0.22)`
+    : `inset 0 1px 0 rgba(255,255,255,0.08), ${rim.outerGlow}, 0 16px 40px rgba(0,0,0,0.65)`;
+
+  const maxVolPct = audio.boostAvailable ? 150 : 100;
+  const setVolumeFromVerticalPointer = (clientY: number) => {
+    const el = volTrackRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const ratio = 1 - Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
+    handleSetVolume(Math.round(ratio * maxVolPct));
+  };
+
+  const VolIcon =
+    audio.muted || audio.volumePercent === 0
+      ? VolumeX
+      : audio.volumePercent <= 55
+        ? Volume1
+        : Volume2;
+  const effectiveVolPct = audio.muted ? 0 : Math.min(maxVolPct, audio.volumePercent);
+  const volIsBoosted = !audio.muted && audio.volumePercent > 100 && audio.boostAvailable;
+  const volNormalFillPct = (Math.min(100, effectiveVolPct) / maxVolPct) * 100;
+  const volBoostFillPct =
+    audio.boostAvailable && effectiveVolPct > 100
+      ? ((effectiveVolPct - 100) / maxVolPct) * 100
+      : 0;
+  const isRightAnchor = offsets.positionPreset === "bottom-right";
+  const preferredBrowserLabel =
+    preferences.preferredBrowser === "brave"
+      ? "Brave"
+      : preferences.preferredBrowser === "chrome"
+        ? "Chrome"
+        : preferences.preferredBrowser === "edge"
+          ? "Edge"
+          : preferences.preferredBrowser === "firefox"
+            ? "Firefox"
+            : undefined;
+
+  return (
+    <MotionConfig reducedMotion="user">
+      <div className="relative h-screen w-screen overflow-hidden bg-transparent">
+        {/* ================= VERTICAL HOVER VOLUME LINE (straight up from collapsed pill) ================= */}
+        <AnimatePresence>
+          {isMediaInlinePill && volPopoverOpen && (
+            <motion.div
+              key="pill-volume-popover"
+              initial={{ opacity: 0, scaleY: 0.72, y: 10 }}
+              animate={{ opacity: 1, scaleY: 1, y: 0 }}
+              exit={{ opacity: 0, scaleY: 0.78, y: 8 }}
+              transition={{ type: "spring", stiffness: 280, damping: 28 }}
+              onMouseEnter={openVolPopover}
+              onMouseLeave={scheduleCloseVolPopover}
+              onWheel={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const delta = e.deltaY < 0 ? 4 : -4;
+                handleSetVolume(audio.volumePercent + delta);
+              }}
+              style={{
+                position: "absolute",
+                ...(isRightAnchor
+                  ? { right: ISLAND_GEOMETRY.padRight + (ISLAND_GEOMETRY.mediaPillWidth - VOL_POPOVER_X_OFFSET - VOL_POPOVER_WIDTH) }
+                  : { left: ISLAND_GEOMETRY.padLeft + VOL_POPOVER_X_OFFSET }),
+                bottom: ISLAND_GEOMETRY.padBottom + ISLAND_GEOMETRY.pillHeight + VOL_POPOVER_GAP,
+                width: VOL_POPOVER_WIDTH,
+                height: VOL_POPOVER_HEIGHT,
+                transformOrigin: "bottom center",
+                border: `1px solid ${rim.border}`,
+                backgroundColor: isGlass
+                  ? "rgba(24, 26, 30, 0.36)"
+                  : "rgba(9, 10, 12, 0.92)",
+                boxShadow: containerShadow,
+                zIndex: 40,
+              }}
+              className="flex flex-col items-center justify-between overflow-hidden rounded-full py-2.5"
+            >
+              {/* Invisible 8px hover bridge down to the pill volume icon */}
+              <div
+                aria-hidden="true"
+                style={{
+                  position: "absolute",
+                  left: -6,
+                  right: -6,
+                  bottom: -VOL_POPOVER_GAP - 4,
+                  height: VOL_POPOVER_GAP + 6,
+                }}
+              />
+
+              {isGlass && backdropUrl && (
+                <img
+                  src={backdropUrl}
+                  alt=""
+                  aria-hidden="true"
+                  draggable={false}
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    width: "100%",
+                    height: "100%",
+                    objectFit: "cover",
+                    filter: "blur(10px) saturate(145%) brightness(0.84)",
+                    transform: "scale(1.16)",
+                    pointerEvents: "none",
+                  }}
+                />
+              )}
+
+              {isGlass && (
+                <div
+                  className="pointer-events-none absolute inset-0"
+                  style={{
+                    background:
+                      "linear-gradient(180deg, rgba(255,255,255,0.12) 0%, rgba(255,255,255,0.03) 45%, rgba(16,18,22,0.16) 100%)",
+                  }}
+                />
+              )}
+
+              {/* Crisp tabular percentage readout at top */}
+              <span
+                className={`tabular-nums relative z-10 text-[9.5px] font-semibold leading-none ${
+                  audio.muted
+                    ? "text-white/40"
+                    : volIsBoosted
+                      ? "text-amber-300"
+                      : "text-white/92"
+                }`}
+              >
+                {effectiveVolPct}%
+              </span>
+
+              {/* Vertical interactive drag line (0–100% white, plus 100–150% amber APO boost if installed) */}
+              <div
+                ref={volTrackRef}
+                role="slider"
+                aria-label="Vertical volume slider"
+                aria-valuemin={0}
+                aria-valuemax={maxVolPct}
+                aria-valuenow={effectiveVolPct}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  setVolDragging(true);
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  setVolumeFromVerticalPointer(e.clientY);
+                }}
+                onPointerMove={(e) => {
+                  if (!volDraggingRef.current) return;
+                  e.stopPropagation();
+                  setVolumeFromVerticalPointer(e.clientY);
+                }}
+                onPointerUp={(e) => {
+                  if (!volDraggingRef.current) return;
+                  e.stopPropagation();
+                  setVolDragging(false);
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                }}
+                onPointerCancel={(e) => {
+                  setVolDragging(false);
+                  try {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="relative z-10 flex w-full flex-1 cursor-pointer items-center justify-center py-2"
+              >
+                <div className="relative h-full w-[5px] overflow-hidden rounded-full bg-white/[0.16]">
+                  {/* Soft amber top boost zone (100–150%) only when Equalizer APO is active */}
+                  {audio.boostAvailable && (
+                    <div
+                      className="pointer-events-none absolute inset-x-0 top-0 bg-amber-400/20"
+                      style={{ height: "33.333%" }}
+                    />
+                  )}
+                  {/* Normal 0–100% white fill rising from bottom */}
+                  <div
+                    className="pointer-events-none absolute inset-x-0 bottom-0 rounded-full bg-white/94"
+                    style={{ height: `${volNormalFillPct}%` }}
+                  />
+                  {/* Active 100–150% amber boost fill */}
+                  {volBoostFillPct > 0 && (
+                    <div
+                      className="pointer-events-none absolute inset-x-0 bg-amber-300/92"
+                      style={{
+                        bottom: "66.666%",
+                        height: `${volBoostFillPct}%`,
+                        boxShadow: "0 0 8px rgba(251, 191, 36, 0.65)",
+                      }}
+                    />
+                  )}
+                  {/* Subtle 100% notch */}
+                  {audio.boostAvailable && (
+                    <div
+                      className="pointer-events-none absolute inset-x-0 h-[1px] bg-white/65"
+                      style={{ bottom: "66.666%" }}
+                    />
+                  )}
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <motion.div
+          ref={containerRef}
+          initial={false}
+          animate={{
+            width: targetWidth,
+            height: targetHeight,
+            borderRadius: targetRadius,
+          }}
+          whileHover={
+            !expanded
+              ? {
+                  scale: 1.025,
+                  y: -1,
+                  transition: SPRING_HOVER,
+                }
+              : undefined
+          }
+          whileTap={
+            !expanded
+              ? {
+                  scale: 0.97,
+                  transition: SPRING_HOVER,
+                }
+              : undefined
+          }
+          transition={SPRING_MORPH}
+          onMouseEnter={() => {
+            if (!expanded) {
+              setPillHovered(true);
+              if (isTauriEnv()) void ipc.setMemoryUsageLow(false);
+              if (isGlass) refreshBackdrop();
+            }
+          }}
+          onPointerMove={handleContainerPointerMove}
+          onPointerLeave={handleContainerPointerLeave}
+          style={{
+            position: "absolute",
+            ...(isRightAnchor
+              ? { right: ISLAND_GEOMETRY.padRight }
+              : { left: ISLAND_GEOMETRY.padLeft }),
+            bottom: ISLAND_GEOMETRY.padBottom,
+            transformOrigin: isRightAnchor ? "bottom right" : "bottom left",
+            border: `1px solid ${rim.border}`,
+            boxShadow: containerShadow,
+            backgroundColor: isGlass
+              ? "rgba(24, 26, 30, 0.34)"
+              : "rgba(9, 10, 12, 0.92)",
+            transition: "border-color 280ms ease, box-shadow 280ms ease",
+          }}
+          className="relative overflow-hidden"
+        >
+          {/* ================= FINISH 1: PURE CLEAR COLOR-NEUTRAL FROSTED GLASS ================= */}
+          {isGlass && (
+            <>
+              {backdropUrl && (
+                <motion.img
+                  key={backdropGen}
+                  src={backdropUrl}
+                  alt=""
+                  aria-hidden="true"
+                  draggable={false}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    width: "100%",
+                    height: "100%",
+                    objectFit: "cover",
+                    objectPosition: "left bottom",
+                    filter: "blur(10px) saturate(145%) brightness(0.84)",
+                    transform: "scale(1.14)",
+                    transformOrigin: "center center",
+                    pointerEvents: "none",
+                  }}
+                />
+              )}
+
+              {/* Subtle neutral glass frost wash (zero purple tint, zero dark center cloud) */}
+              <div
+                className="pointer-events-none absolute inset-0"
+                style={{
+                  background:
+                    "linear-gradient(180deg, rgba(255,255,255,0.12) 0%, rgba(255,255,255,0.03) 38%, rgba(16,18,22,0.16) 100%)",
+                }}
+              />
+
+              {/* Ultra-subtle neutral grain */}
+              <div
+                className="pointer-events-none absolute inset-0"
+                style={{
+                  backgroundImage: NOISE_SVG_DATA_URL,
+                  backgroundSize: "120px 120px",
+                  opacity: 0.022,
+                }}
+              />
+
+              {/* Subtle low-tone top specular glass hairline */}
+              <div
+                className="pointer-events-none absolute inset-x-5 top-0 h-[1px]"
+                style={{
+                  background: isAntigravityRim
+                    ? "linear-gradient(90deg, transparent 0%, rgba(96,165,250,0.34) 28%, rgba(167,139,250,0.34) 50%, rgba(244,114,182,0.30) 72%, rgba(56,189,248,0.30) 88%, transparent 100%)"
+                    : "linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.22) 50%, transparent 100%)",
+                }}
+              />
+            </>
+          )}
+
+          {/* Subtle, low-tone Gemini rainbow edge shine when Gemini / Antigravity is active */}
+          {isAntigravityRim && (
+            <div
+              className="pointer-events-none absolute inset-0"
+              style={{
+                borderRadius: targetRadius,
+                padding: 1,
+                background:
+                  "linear-gradient(135deg, rgba(96,165,250,0.34) 0%, rgba(167,139,250,0.32) 34%, rgba(244,114,182,0.28) 68%, rgba(56,189,248,0.32) 100%)",
+                WebkitMask:
+                  "linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)",
+                WebkitMaskComposite: "xor",
+                maskComposite: "exclude",
+              }}
+            />
+          )}
+
+          {/* ================= FINISH 2: OBSIDIAN ================= */}
+          {!isGlass && (
+            <div
+              className="pointer-events-none absolute inset-0"
+              style={{
+                background:
+                  "linear-gradient(180deg, rgba(255,255,255,0.05) 0%, rgba(0,0,0,0) 45%)",
+              }}
+            />
+          )}
+
+          {/* Foreground content */}
+          <div className="relative z-10 h-full w-full">
+            <AnimatePresence initial={false}>
+              {!expanded ? (
+                /* ================= STATES 1 & 2: IDLE (118×40) & ACTIVE PILL (248×40) ================= */
+                <motion.div
+                  key="collapsed-pill"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.12 }}
+                  role="button"
+                  tabIndex={0}
+                  aria-label="Expand Gemini Island"
+                  onClick={expand}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      expand();
+                    }
+                  }}
+                  className={`absolute inset-0 flex h-full w-full cursor-pointer items-center ${
+                    showActiveCapsule ? "justify-between px-3.5" : "justify-center"
+                  }`}
+                >
+                  <div className="flex shrink-0 items-center justify-center">
+                    <CompanionEyes
+                      variant={showActiveCapsule ? "active" : "idle"}
+                      hovered={pillHovered}
+                      lookX={look.x}
+                      lookY={look.y}
+                      audioPeak={audioPeak}
+                      audioActive={
+                        !focus.lockedIn &&
+                        (displayedActivity.mode === "media" || liveAudioActive)
+                      }
+                      focused={focus.lockedIn && !focus.paused}
+                      thinking={antigravityRunning}
+                      nudgeCue={focus.activeNudge !== null}
+                      reaction={reaction}
+                    />
+                  </div>
+
+                  <AnimatePresence initial={false}>
+                    {showActiveCapsule && (
+                      <motion.div
+                        key="active-strip"
+                        initial={{ opacity: 0, x: -8, filter: "blur(4px)" }}
+                        animate={{ opacity: 1, x: 0, filter: "blur(0px)" }}
+                        exit={{ opacity: 0, x: -6, filter: "blur(3px)" }}
+                        transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+                        className="ml-3 flex min-w-0 flex-1 items-center justify-between gap-2.5"
+                      >
+                        {focus.lockedIn && focus.activeNudge ? (
+                          <>
+                            <span className="truncate text-[12.5px] font-semibold tracking-[-0.015em] text-white/95">
+                              {focus.activeNudge === "water"
+                                ? "💧 Drink water"
+                                : "Take a 5m break"}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label="Dismiss reminder"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                focus.dismissNudge();
+                              }}
+                              className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white/[0.18] text-white transition-colors hover:bg-white/[0.28]"
+                            >
+                              <Check className="h-3.5 w-3.5 stroke-[2.5]" />
+                            </button>
+                          </>
+                        ) : focus.lockedIn ? (
+                          <>
+                            <span className="truncate text-[12px] font-medium tracking-[-0.015em] text-white/78">
+                              {focus.paused
+                                ? "Paused"
+                                : focus.activeTag.category !== "general"
+                                  ? focus.activeTag.label
+                                  : "Lock-In"}
+                            </span>
+                            <span className="tabular-nums shrink-0 text-[13px] font-semibold tracking-[-0.015em] text-white/95">
+                              {formatElapsedClock(focus.sessionSeconds)}
+                            </span>
+                          </>
+                        ) : isMediaInlinePill ? (
+                          <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
+                            <span className="truncate text-[12px] font-semibold tracking-[-0.015em] text-white/95 drop-shadow-[0_1px_2px_rgba(0,0,0,0.3)]">
+                              {displayedActivity.title || displayedActivity.sourceApp || "Audio"}
+                            </span>
+
+                            {/* Inline SMTC Playback Controls (never expand the full card) */}
+                            <div
+                              className="flex shrink-0 items-center gap-0.5"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <motion.button
+                                type="button"
+                                whileTap={{ scale: 0.9 }}
+                                transition={SPRING_HOVER}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handlePrevious();
+                                }}
+                                aria-label="Previous track"
+                                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full text-white/74 transition-colors hover:bg-white/[0.12] hover:text-white"
+                              >
+                                <SkipBack className="h-3 w-3" />
+                              </motion.button>
+                              <motion.button
+                                type="button"
+                                whileTap={{ scale: 0.9 }}
+                                transition={SPRING_HOVER}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handlePlayPause();
+                                }}
+                                aria-label={media.isPlaying ? "Pause" : "Play"}
+                                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full bg-white/[0.1] text-white transition-colors hover:bg-white/[0.18]"
+                              >
+                                {media.isPlaying ? (
+                                  <Pause className="h-3 w-3" />
+                                ) : (
+                                  <Play className="ml-[1px] h-3 w-3" />
+                                )}
+                              </motion.button>
+                              <motion.button
+                                type="button"
+                                whileTap={{ scale: 0.9 }}
+                                transition={SPRING_HOVER}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleNext();
+                                }}
+                                aria-label="Next track"
+                                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full text-white/74 transition-colors hover:bg-white/[0.12] hover:text-white"
+                              >
+                                <SkipForward className="h-3 w-3" />
+                              </motion.button>
+                            </div>
+
+                            {/* Live mini equalizer + Volume icon (hover extends vertical line straight up) */}
+                            <div
+                              className="flex shrink-0 items-center gap-1.5"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <AudioVisualizer
+                                levels={audioLevels}
+                                active={liveAudioActive}
+                                accentKind={displayedActivity.accentKind}
+                                compact
+                                bars={4}
+                              />
+                              <motion.button
+                                type="button"
+                                whileTap={{ scale: 0.9 }}
+                                transition={SPRING_HOVER}
+                                onMouseEnter={openVolPopover}
+                                onMouseLeave={scheduleCloseVolPopover}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleToggleMute();
+                                }}
+                                aria-label={audio.muted ? "Unmute" : "Mute"}
+                                title={audio.muted ? "Unmute" : "Mute (hover to adjust)"}
+                                className={`flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition-colors ${
+                                  volPopoverOpen
+                                    ? "bg-white/[0.18] text-white"
+                                    : audio.muted
+                                      ? "text-rose-200 hover:bg-white/[0.12]"
+                                      : volIsBoosted
+                                        ? "text-amber-300 hover:bg-white/[0.12]"
+                                        : "text-white/78 hover:bg-white/[0.12] hover:text-white"
+                                }`}
+                              >
+                                <VolIcon className="h-3.5 w-3.5" />
+                              </motion.button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <span className="truncate text-[13.5px] font-semibold tracking-[-0.02em] text-white/96 drop-shadow-[0_1px_2px_rgba(0,0,0,0.3)]">
+                              {displayedActivity.title || "Antigravity"}
+                            </span>
+
+                            <div className="flex shrink-0 items-center gap-2">
+                              {liveAudioActive && (
+                                <AudioVisualizer
+                                  levels={audioLevels}
+                                  active
+                                  accentKind="gemini"
+                                  compact
+                                  bars={4}
+                                />
+                              )}
+                              <span className="tabular-nums text-[13px] font-semibold tracking-[-0.015em] text-white/95 drop-shadow-[0_1px_2px_rgba(0,0,0,0.3)]">
+                                {formatElapsed(displayedActivity.geminiElapsedSecs)}
+                              </span>
+                            </div>
+                          </>
+                        )}
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </motion.div>
+              ) : (
+                /* ================= STATE 3: EXPANDED TWO-CODE CARD (540 × 275) ================= */
+                <motion.div
+                  key="expanded-panel"
+                  initial={{ opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: 4 }}
+                  transition={CONTENT_TRANSITION}
+                  onWheel={handleWheel}
+                  className="absolute inset-0 flex h-full w-full flex-col"
+                >
+                  {/* Minimal top icon bar matching all 3 screenshots */}
+                  <div className="relative z-30 flex h-[44px] shrink-0 items-center justify-between px-4 pt-1.5">
+                    <div className="flex flex-1 items-center justify-center gap-1.5">
+                      {visibleNavItems.map((item) => {
+                        const Icon = item.icon;
+                        const active = !editingPosition && activeSlide === item.id;
+                        return (
+                          <motion.button
+                            key={item.id}
+                            type="button"
+                            layout
+                            whileHover={{ scale: 1.025 }}
+                            whileTap={{ scale: 0.97 }}
+                            onClick={() => goToSlide(item.id)}
+                            transition={SPRING_TAB}
+                            aria-label={item.label}
+                            title={item.label}
+                            className={`relative flex h-[30px] cursor-pointer items-center justify-center gap-1.5 rounded-full transition-colors ${
+                              active
+                                ? "px-3.5 text-white"
+                                : "w-[30px] text-white/65 hover:text-white"
+                            }`}
+                          >
+                            {active && (
+                              <motion.span
+                                layoutId="activeTopTabPill"
+                                transition={SPRING_TAB}
+                                className="absolute inset-0 rounded-full bg-white/[0.16] shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_2px_10px_rgba(0,0,0,0.18)]"
+                              />
+                            )}
+                            <Icon className="relative h-[15px] w-[15px] shrink-0 stroke-[1.9]" />
+                            {active && (
+                              <motion.span
+                                initial={{ opacity: 0, width: 0 }}
+                                animate={{ opacity: 1, width: "auto" }}
+                                exit={{ opacity: 0, width: 0 }}
+                                transition={{ duration: 0.16 }}
+                                className="relative overflow-hidden whitespace-nowrap text-[12px] font-semibold tracking-[-0.015em]"
+                              >
+                                {item.label}
+                              </motion.span>
+                            )}
+                          </motion.button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Far-right compact `...` quick-actions menu button */}
+                    <div className="relative shrink-0">
+                      <motion.button
+                        type="button"
+                        whileHover={{ scale: 1.025 }}
+                        whileTap={{ scale: 0.97 }}
+                        transition={SPRING_HOVER}
+                        onClick={() => setMenuOpen((v) => !v)}
+                        aria-label="More options"
+                        title="More options"
+                        className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition-colors ${
+                          menuOpen
+                            ? "bg-white/[0.18] text-white"
+                            : "text-white/65 hover:bg-white/[0.10] hover:text-white"
+                        }`}
+                      >
+                        <MoreHorizontal className="h-4.5 w-4.5" />
+                      </motion.button>
+
+                      <AnimatePresence>
+                        {menuOpen && (
+                          <motion.div
+                            key="island-quick-menu"
+                            initial={{ opacity: 0, y: -3, scale: 0.98 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            exit={{ opacity: 0, y: -3, scale: 0.98 }}
+                            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                            data-no-swipe="true"
+                            className="absolute right-0 top-[34px] z-40 w-[184px] overflow-hidden rounded-2xl bg-[#14161a]/92 p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.48)] ring-1 ring-white/14 backdrop-blur-xl"
+                          >
+                            <button
+                              type="button"
+                              onClick={handleGeminiLaunch}
+                              className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[11.5px] font-medium text-white/90 transition-colors hover:bg-white/12"
+                            >
+                              <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+                              Launch Gemini App
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMenuOpen(false);
+                                setEditingPosition(true);
+                              }}
+                              className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[11.5px] font-medium text-white/90 transition-colors hover:bg-white/12"
+                            >
+                              <Move className="h-3.5 w-3.5 text-white/70" />
+                              Position Calibrator
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMenuOpen(false);
+                                refreshBackdrop(true);
+                              }}
+                              className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[11.5px] font-medium text-white/90 transition-colors hover:bg-white/12"
+                            >
+                              <RefreshCw className="h-3.5 w-3.5 text-white/70" />
+                              Refresh Backdrop
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMenuOpen(false);
+                                toggleTheme();
+                              }}
+                              className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[11.5px] font-medium text-white/90 transition-colors hover:bg-white/12"
+                            >
+                              {isGlass ? (
+                                <Moon className="h-3.5 w-3.5 text-white/70" />
+                              ) : (
+                                <Droplets className="h-3.5 w-3.5 text-sky-300" />
+                              )}
+                              {isGlass ? "Obsidian Mode" : "Clear Glass Mode"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMenuOpen(false);
+                                if (demoMode) {
+                                  setDemoMode(false);
+                                  if (isTauriEnv()) {
+                                    void ipc.getTodayAgenda().then(setAgenda);
+                                    void ipc.getAudioState().then(setAudio);
+                                    void ipc.getMediaState().then(setMedia);
+                                  }
+                                } else {
+                                  setDemoMode(true);
+                                  applyDemoData();
+                                }
+                              }}
+                              className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[11.5px] font-medium text-white/78 transition-colors hover:bg-white/12 hover:text-white"
+                            >
+                              <span className="flex items-center gap-2.5">
+                                <Sparkles className="h-3.5 w-3.5 text-sky-300/80" />
+                                {demoMode ? "Exit Demo Mode" : "Demo Mode"}
+                              </span>
+                              {demoMode && (
+                                <span className="rounded-full bg-sky-400/20 px-1.5 py-0.5 text-[9px] font-semibold text-sky-200">
+                                  ON
+                                </span>
+                              )}
+                            </button>
+                            <div className="my-1 h-[1px] bg-white/10" />
+                            <button
+                              type="button"
+                              onClick={handleQuit}
+                              className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[11.5px] font-medium text-rose-300 transition-colors hover:bg-rose-500/18"
+                            >
+                              <Power className="h-3.5 w-3.5" />
+                              Quit
+                            </button>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    </div>
+                  </div>
+
+                  {/* Click-away backdrop when quick menu is open */}
+                  {menuOpen && (
+                    <div
+                      onClick={() => setMenuOpen(false)}
+                      className="absolute inset-0 z-20"
+                    />
+                  )}
+
+                  {/* Swipeable slide viewport */}
+                  <div
+                    onPointerDown={handleSlidePointerDown}
+                    onPointerUp={handleSlidePointerUp}
+                    className="relative min-h-0 flex-1 overflow-hidden"
+                  >
+                    <AnimatePresence
+                      mode="wait"
+                      custom={slideDirection}
+                      initial={false}
+                    >
+                      {editingPosition ? (
+                        <motion.div
+                          key="position-editor"
+                          initial={{ opacity: 0, y: 4 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -4 }}
+                          transition={CONTENT_TRANSITION}
+                          className="h-full w-full"
+                        >
+                          <PositionEditor
+                            offsets={offsets}
+                            displayInfo={displayInfo}
+                            preferences={preferences}
+                            onChangeOffsets={handleOffsetChange}
+                            onChangePreferences={handlePreferencesChange}
+                            onReset={handleOffsetReset}
+                            onDone={() => setEditingPosition(false)}
+                          />
+                        </motion.div>
+                      ) : (
+                        <motion.div
+                          key={activeSlide}
+                          custom={slideDirection}
+                          variants={SLIDE_VARIANTS}
+                          initial="enter"
+                          animate="center"
+                          exit="exit"
+                          transition={CONTENT_TRANSITION}
+                          className="h-full w-full"
+                        >
+                          {activeSlide === "home" && (
+                            <HomeSlide
+                              agenda={agenda}
+                              activity={activity}
+                              audio={audio}
+                              media={media}
+                              audioLevels={audioLevels}
+                              audioPeak={audioPeak}
+                              liveAudioActive={liveAudioActive}
+                              look={look}
+                              reaction={reaction}
+                              bounceKey={bounceKey}
+                              onLaunchGemini={handleGeminiLaunch}
+                              onJumpToAntigravity={() => goToSlide("antigravity")}
+                              onJumpToMusic={() => goToSlide("music")}
+                              onJumpToCalendar={() => goToSlide("calendar")}
+                              onJumpToVolume={() => goToSlide("volume")}
+                            />
+                          )}
+                          {activeSlide === "antigravity" && (
+                            <AntigravitySlide
+                              snapshot={agSnapshot}
+                              elapsedSecs={activity.geminiElapsedSecs}
+                              loading={agLoading}
+                              bounceKey={bounceKey}
+                              onSelectWorkspace={handleSelectWorkspace}
+                              onPickFolder={handlePickFolder}
+                              onFocusAntigravity={handleFocusAntigravity}
+                              onLaunchGemini={handleGeminiLaunch}
+                              onOpenPreferences={() => setEditingPosition(true)}
+                            />
+                          )}
+                          {activeSlide === "music" && (
+                            <MediaSlide
+                              track={media}
+                              audio={audio}
+                              audioLevels={audioLevels}
+                              audioActive={liveAudioActive}
+                              accentKind={activity.accentKind}
+                              isActive={expanded && activeSlide === "music"}
+                              onPlayPause={handlePlayPause}
+                              onNext={handleNext}
+                              onPrevious={handlePrevious}
+                              onSeek={handleSeek}
+                              onTickPosition={handleTickPosition}
+                            />
+                          )}
+                          {activeSlide === "weather" && (
+                            <WeatherSlide
+                              weather={weather}
+                              config={weatherConfig}
+                              loading={weatherLoading}
+                              error={weatherError}
+                              onRefresh={() => void refreshWeather(weatherConfig?.active)}
+                              onSelectLocation={(loc) => void handleSelectWeatherLocation(loc)}
+                              onTogglePin={(loc) => void handleToggleWeatherPin(loc)}
+                              onRemovePin={(loc) => void handleRemoveWeatherPin(loc)}
+                              onToggleUnit={(u) => void handleToggleWeatherUnit(u)}
+                            />
+                          )}
+                          {activeSlide === "focus" && (
+                            <FocusSlide
+                              focus={focus}
+                              look={look}
+                              bounceKey={bounceKey}
+                              reaction={reaction}
+                              onWaterLogged={handleTaskCompleted}
+                              onLockInStart={triggerBounce}
+                              onLockInEnd={(saved) => {
+                                triggerBounce();
+                                if (saved) triggerReaction("happy");
+                              }}
+                            />
+                          )}
+                          {activeSlide === "study" && (
+                            <StudySlide
+                              focus={focus}
+                              onLaunchGemini={handleGeminiLaunch}
+                            />
+                          )}
+                          {activeSlide === "tray" && (
+                            <TraySlide
+                              stage={trayStage}
+                              dragFileCount={dragFileCount}
+                              stagedFiles={stagedFiles}
+                              keptFiles={keptFiles}
+                              progressPercent={trayProgressPct}
+                              progressPopped={trayProgressPopped}
+                              progressLabel={trayProgressLabel}
+                              lastSentUrl={lastSentUrl}
+                              lastSentBrave={lastSentBrave}
+                              browserLabel={lastSentBrowserLabel ?? preferredBrowserLabel}
+                              lastSentNames={lastSentNames}
+                              error={trayError}
+                              agenda={agenda}
+                              look={look}
+                              onMailInBrave={handleMailInBrave}
+                              onKeepStaged={handleKeepStaged}
+                              onDismissStaged={handleDismissStaged}
+                              onOpenDraftAgain={handleOpenDraftAgain}
+                              onDone={handleTrayDone}
+                              onReconnectGoogleForGmail={handleReconnectGoogleForGmail}
+                              onCancelGoogleSignIn={handleCancelSignIn}
+                              onGoToCalendarConnect={() => goToSlide("calendar")}
+                              onKeepOverLimit={handleKeepStaged}
+                              onRetryLast={() =>
+                                handleMailInBrave(
+                                  lastMailTargetRef.current.length > 0
+                                    ? lastMailTargetRef.current
+                                    : stagedFilesRef.current,
+                                )
+                              }
+                              onOpenKeptFile={handleOpenKeptFile}
+                              onRevealKeptFile={handleRevealKeptFile}
+                              onRemoveKeptFile={handleRemoveKeptFile}
+                              onClearKeptFiles={handleClearKeptFiles}
+                            />
+                          )}
+                          {activeSlide === "calendar" && (
+                            <CalendarSlide
+                              agenda={agenda}
+                              loading={calendarLoading}
+                              onSignIn={handleSignIn}
+                              onCancelSignIn={handleCancelSignIn}
+                              onDisconnect={handleDisconnect}
+                              onSelectWeek={(wk) => void refreshCalendarWeek(wk)}
+                              onRefresh={() => void refreshCalendarWeek()}
+                              onAddTask={handleAddTask}
+                              onToggleTask={handleToggleTask}
+                              onTaskCompleted={handleTaskCompleted}
+                              onDeleteTask={handleDeleteTask}
+                              onOpenExternal={handleOpenExternal}
+                            />
+                          )}
+                          {activeSlide === "volume" && (
+                            <VolumeSlide
+                              audio={audio}
+                              onSetVolume={handleSetVolume}
+                              onToggleMute={handleToggleMute}
+                              onOpenExternal={handleOpenExternal}
+                            />
+                          )}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        </motion.div>
+      </div>
+    </MotionConfig>
+  );
+}

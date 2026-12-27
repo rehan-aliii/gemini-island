@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+dist/
+
+# Tauri / Rust
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# OS / Logs
+.DS_Store
+Thumbs.db
+*.log
+
+# Environment / Secrets / Keys / Certs
+.env
+.env.*
+*secret*
+*token*
+*credentials*
+*.pem
+*.key
+*.dpapi
+
+# Local user config & state JSON files
+config.json
+oauth_client.json
+weather_config.json
+weather_cache.json
+tray_files.json
+lockin_classes.json
+focus_sand.json
+study_data.json
+workspaces.json
+*.local.json

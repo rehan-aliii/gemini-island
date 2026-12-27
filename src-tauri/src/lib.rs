@@ -1,0 +1,214 @@
+mod activity;
+mod audio;
+mod bluetooth;
+mod calendar;
+mod gmail;
+mod launcher;
+mod lyrics;
+mod media;
+mod process;
+mod sand;
+mod study;
+mod weather;
+mod window;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::{
+    menu::{MenuBuilder, MenuItemBuilder},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, RunEvent, WindowEvent,
+};
+
+static DEMO_MODE: AtomicBool = AtomicBool::new(false);
+
+pub fn is_demo_mode() -> bool {
+    DEMO_MODE.load(Ordering::Relaxed)
+}
+
+#[tauri::command]
+fn get_demo_mode() -> bool {
+    is_demo_mode()
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    if !is_demo_mode() {
+        audio::reset_eq_apo_boost_on_exit();
+    }
+    app.exit(0);
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let demo = std::env::args().any(|arg| arg == "--demo");
+    DEMO_MODE.store(demo, Ordering::Relaxed);
+
+    let app = tauri::Builder::default()
+        .manage(window::WindowController::default())
+        .manage(activity::ActivityCoordinator::default())
+        .manage(media::MediaState::default())
+        .manage(audio::AudioState::default())
+        .manage(calendar::CalendarState::default())
+        .manage(process::AntigravityMonitorState::default())
+        .manage(lyrics::LyricsCache::default())
+        .manage(weather::WeatherState::default())
+        .setup(|app| {
+            window::init_window(app.handle());
+            if !is_demo_mode() {
+                media::start_media_monitor(app.handle());
+                audio::start_audio_monitor(app.handle());
+                process::start_process_monitor(app.handle());
+                calendar::kick_initial_sync(app.handle());
+            }
+
+            let toggle_item =
+                MenuItemBuilder::with_id("toggle", "Toggle Pill").build(app)?;
+            let theme_item =
+                MenuItemBuilder::with_id("theme", "Switch Glass / Obsidian").build(app)?;
+            let offset_item =
+                MenuItemBuilder::with_id("offset", "Adjust Position/Offset").build(app)?;
+            let quit_item = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
+
+            let menu = MenuBuilder::new(app)
+                .item(&toggle_item)
+                .item(&theme_item)
+                .item(&offset_item)
+                .separator()
+                .item(&quit_item)
+                .build()?;
+
+            let icon = app
+                .default_window_icon()
+                .cloned()
+                .expect("default window icon should exist");
+
+            let _tray = TrayIconBuilder::with_id("gemini-island-tray")
+                .icon(icon)
+                .tooltip("Gemini Island")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app_handle, event| match event.id().as_ref() {
+                    "toggle" => window::toggle_pill_visibility(app_handle),
+                    "theme" => window::toggle_theme_from_tray(app_handle),
+                    "offset" => window::open_position_editor(app_handle),
+                    "quit" => {
+                        audio::reset_eq_apo_boost_on_exit();
+                        app_handle.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        window::toggle_pill_visibility(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+
+            Ok(())
+        })
+        .on_window_event(|win, event| match event {
+            WindowEvent::Focused(false) => {
+                let _ = win.app_handle().emit("island-blur", ());
+            }
+            WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Moved(_) => {
+                let _ = win.app_handle().emit("island-refresh-backdrop", ());
+            }
+            _ => {}
+        })
+        .invoke_handler(tauri::generate_handler![
+            // Window / anchor / offsets / theme / frosted backdrop / quit
+            window::mark_ready,
+            window::set_expanded,
+            window::set_drag_active,
+            window::set_pill_mode,
+            window::set_volume_popover_open,
+            window::get_window_offsets,
+            window::set_window_offsets,
+            window::reset_window_offsets,
+            window::get_display_info,
+            window::get_preferences,
+            window::set_preferences,
+            window::get_theme,
+            window::set_theme,
+            window::capture_backdrop,
+            window::set_memory_usage_low,
+            get_demo_mode,
+            quit_app,
+            // Unified activity state
+            activity::get_activity_state,
+            // Antigravity local monitor
+            process::get_antigravity_snapshot,
+            process::select_antigravity_workspace,
+            process::pick_workspace_folder,
+            process::focus_antigravity_window,
+            // Gemini standalone launcher
+            launcher::launch_or_focus_gemini,
+            // Media, synced lyrics & volume (+ Equalizer APO boost)
+            media::get_media_state,
+            media::media_play_pause,
+            media::media_next,
+            media::media_previous,
+            media::media_seek,
+            lyrics::fetch_track_lyrics,
+            audio::get_audio_state,
+            audio::set_volume,
+            audio::toggle_mute,
+            audio::refresh_audio_bluetooth,
+            // Real Google Calendar API v3 + OAuth2 loopback (DPAPI encrypted)
+            calendar::get_today_agenda,
+            calendar::fetch_calendar_week,
+            calendar::start_google_sign_in,
+            calendar::reconnect_google_for_gmail,
+            calendar::cancel_google_sign_in,
+            calendar::disconnect_google_calendar,
+            calendar::add_calendar_task,
+            calendar::toggle_calendar_task,
+            calendar::delete_calendar_task,
+            calendar::open_external_url,
+            calendar::fetch_lockin_classes,
+            calendar::save_lockin_classes,
+            // File Tray staging, persistence & Gmail API blank draft upload in Brave
+            gmail::load_tray_files,
+            gmail::save_kept_tray_files,
+            gmail::remove_tray_file,
+            gmail::clear_tray_files,
+            gmail::open_tray_file,
+            gmail::reveal_tray_file,
+            gmail::open_gmail_draft_in_brave,
+            gmail::stage_tray_files,
+            gmail::create_gmail_draft_in_brave,
+            // Cumulative Lock-In sand timer persistence
+            sand::load_focus_sand,
+            sand::record_focus_sand_session,
+            sand::reset_focus_sand,
+            // Study tab persistence, zero-flash external launcher & clipboard
+            study::load_study_data,
+            study::save_study_data,
+            study::open_external_target,
+            study::open_spotify_study,
+            study::copy_to_clipboard,
+            // Multi-provider weather backend & location picker
+            weather::get_weather_config,
+            weather::get_weather,
+            weather::search_weather_locations,
+            weather::set_active_weather_location,
+            weather::toggle_pin_weather_location,
+            weather::remove_pinned_weather_location,
+            weather::set_weather_unit,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building Gemini Island");
+
+    app.run(|_app_handle, event| {
+        if let RunEvent::Exit | RunEvent::ExitRequested { .. } = event {
+            if !is_demo_mode() {
+                audio::reset_eq_apo_boost_on_exit();
+            }
+        }
+    });
+}

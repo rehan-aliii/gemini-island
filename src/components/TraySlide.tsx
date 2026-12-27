@@ -1,0 +1,957 @@
+import { useEffect, useState } from "react";
+import { AnimatePresence, motion, useAnimationControls } from "framer-motion";
+import {
+  Check,
+  ExternalLink,
+  FolderOpen,
+  Loader2,
+  Mail,
+  Package,
+  RefreshCw,
+  Trash2,
+  X,
+} from "lucide-react";
+import { CompanionEyes } from "./CompanionFace";
+import type { CalendarAgenda, TrayFileItem } from "../types";
+
+export type TrayStage =
+  | "empty"
+  | "hover"
+  | "gulping"
+  | "processing"
+  | "ready"
+  | "uploading"
+  | "sent"
+  | "error";
+
+export type TrayErrorKind =
+  | "over_limit"
+  | "not_connected"
+  | "missing_scope"
+  | "file_missing"
+  | "upload_failed"
+  | "no_files"
+  | "read_error";
+
+export interface TrayErrorState {
+  kind: TrayErrorKind;
+  headline: string;
+  detail?: string;
+}
+
+interface TraySlideProps {
+  stage: TrayStage;
+  dragFileCount: number;
+  stagedFiles: TrayFileItem[];
+  keptFiles: TrayFileItem[];
+  progressPercent: number;
+  progressPopped: boolean;
+  progressLabel: string;
+  lastSentUrl: string | null;
+  lastSentBrave: boolean;
+  browserLabel?: string;
+  lastSentNames: string[];
+  error: TrayErrorState | null;
+  agenda: CalendarAgenda;
+  look: { x: number; y: number };
+  onMailInBrave: (files?: TrayFileItem[]) => void;
+  onKeepStaged: () => void;
+  onDismissStaged: () => void;
+  onOpenDraftAgain: () => void;
+  onDone: () => void;
+  onReconnectGoogleForGmail: () => void;
+  onCancelGoogleSignIn: () => void;
+  onGoToCalendarConnect: () => void;
+  onKeepOverLimit: () => void;
+  onRetryLast: () => void;
+  onOpenKeptFile: (path: string) => void;
+  onRevealKeptFile: (path: string) => void;
+  onRemoveKeptFile: (id: string) => void;
+  onClearKeptFiles: () => void;
+}
+
+const SMOOTH_EASE = [0.22, 1, 0.36, 1] as const;
+const SWALLOW_EASE = [0.32, 0, 0.24, 1] as const;
+const SPRING_GULP = { type: "spring" as const, stiffness: 200, damping: 18 };
+const SPRING_POP = { type: "spring" as const, stiffness: 240, damping: 20 };
+const SPRING_BTN = { type: "spring" as const, stiffness: 280, damping: 26 };
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`;
+  const mb = kb / 1024;
+  return `${mb.toFixed(1)} MB`;
+}
+
+export function trayLabelForFiles(files: TrayFileItem[]): string {
+  if (files.length === 0) return "file";
+  if (files.length === 1) return files[0].name;
+  return `${files.length} files`;
+}
+
+/** Crisp minimalist white document icon used in Stage 1 (hover) and Stage 2 (swallow). */
+function FloatingDocumentIcon({ count }: { count: number }) {
+  return (
+    <div className="relative flex items-center justify-center">
+      {count > 1 && (
+        <span
+          aria-hidden="true"
+          className="absolute -right-[4px] -top-[3px] h-[30px] w-[24px] rounded-[5px] bg-white/45 shadow-sm"
+          style={{ transform: "rotate(7deg)" }}
+        />
+      )}
+      <svg
+        width="26"
+        height="32"
+        viewBox="0 0 26 32"
+        fill="none"
+        aria-hidden="true"
+        className="relative drop-shadow-[0_6px_14px_rgba(0,0,0,0.42)]"
+      >
+        <path
+          d="M4 1.5H16.2L24.5 9.8V28C24.5 29.38 23.38 30.5 22 30.5H4C2.62 30.5 1.5 29.38 1.5 28V4C1.5 2.62 2.62 1.5 4 1.5Z"
+          fill="#FFFFFF"
+        />
+        <path
+          d="M16.2 1.5V7.8C16.2 8.9 17.1 9.8 18.2 9.8H24.5L16.2 1.5Z"
+          fill="rgba(16, 18, 22, 0.16)"
+        />
+        <rect x="5.5" y="14" width="13.5" height="2" rx="1" fill="rgba(16,18,22,0.18)" />
+        <rect x="5.5" y="19" width="15" height="2" rx="1" fill="rgba(16,18,22,0.14)" />
+        <rect x="5.5" y="24" width="9.5" height="2" rx="1" fill="rgba(16,18,22,0.12)" />
+      </svg>
+      {count > 1 && (
+        <span className="tabular-nums absolute -bottom-1.5 -right-2 flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-emerald-400 px-1 text-[9px] font-bold leading-none text-[#04140d] shadow-[0_2px_6px_rgba(0,0,0,0.35)]">
+          {count}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 88px pitch-black circular orb with an organic liquid top silhouette that
+ * gently stretches upward while a file hovers over it (Stage 1), and relaxes
+ * into a smooth sphere during the gulp squish (Stage 2).
+ */
+const BLOB_RESTING_PATH =
+  "M 56 14 C 81 14 100 33 100 58 C 100 83 81 102 56 102 C 31 102 12 83 12 58 C 12 33 31 14 56 14 Z";
+const BLOB_STRETCHED_PATH =
+  "M 56 1 C 69 1 73 15 84 22 C 95 29 100 43 100 58 C 100 83 81 102 56 102 C 31 102 12 83 12 58 C 12 43 17 29 28 22 C 39 15 43 1 56 1 Z";
+
+function HoverGulpOrb({
+  stage,
+  dragFileCount,
+  look,
+}: {
+  stage: "hover" | "gulping";
+  dragFileCount: number;
+  look: { x: number; y: number };
+}) {
+  const isHover = stage === "hover";
+  const gulpControls = useAnimationControls();
+
+  useEffect(() => {
+    if (stage !== "gulping") {
+      gulpControls.set({ scaleX: 1, scaleY: 1, y: 0 });
+      return;
+    }
+    let cancelled = false;
+    const run = async () => {
+      // Smooth swallow squish as document enters, then soft spring settle.
+      await gulpControls.start({
+        scaleX: 1.13,
+        scaleY: 0.85,
+        y: 3.5,
+        transition: { duration: 0.22, ease: SWALLOW_EASE },
+      });
+      if (cancelled) return;
+      await gulpControls.start({
+        scaleX: 1,
+        scaleY: 1,
+        y: 0,
+        transition: SPRING_GULP,
+      });
+    };
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [stage, gulpControls]);
+
+  return (
+    <div className="relative flex h-[138px] w-[140px] items-end justify-center pb-1">
+      {/* Floating / swallowing document icon positioned cleanly above the stretched liquid crown */}
+      <motion.div
+        key={isHover ? "doc-hover" : "doc-gulp"}
+        initial={isHover ? { y: -2, scale: 0.94, opacity: 0 } : { y: -2, scale: 1, opacity: 1 }}
+        animate={
+          isHover
+            ? { y: [-2, -7, -2], scale: 1, opacity: 1 }
+            : { y: 72, scale: 0.25, opacity: 0 }
+        }
+        transition={
+          isHover
+            ? {
+                opacity: { duration: 0.24, ease: SMOOTH_EASE },
+                scale: { duration: 0.24, ease: SMOOTH_EASE },
+                y: {
+                  duration: 2.0,
+                  repeat: Infinity,
+                  ease: "easeInOut",
+                },
+              }
+            : {
+                duration: 0.44,
+                ease: SWALLOW_EASE,
+              }
+        }
+        className="pointer-events-none absolute top-0 z-0"
+      >
+        <FloatingDocumentIcon count={Math.max(1, dragFileCount)} />
+      </motion.div>
+
+      {/* Organic pitch-black liquid eye orb (88px core diameter inside 112x112 SVG) */}
+      <motion.div
+        animate={gulpControls}
+        style={{ transformOrigin: "50% 62%" }}
+        className="relative z-10 flex h-[88px] w-[88px] items-center justify-center"
+      >
+        <svg
+          width="112"
+          height="112"
+          viewBox="0 0 112 112"
+          className="pointer-events-none absolute -top-[14px] left-1/2 -translate-x-1/2 overflow-visible"
+          style={{
+            filter: "drop-shadow(0 12px 26px rgba(0, 0, 0, 0.44))",
+          }}
+          aria-hidden="true"
+        >
+          <motion.path
+            initial={false}
+            animate={{ d: isHover ? BLOB_STRETCHED_PATH : BLOB_RESTING_PATH }}
+            transition={
+              isHover
+                ? { duration: 0.36, ease: SMOOTH_EASE }
+                : { duration: 0.24, ease: SWALLOW_EASE }
+            }
+            fill="#050507"
+            stroke="rgba(255,255,255,0.16)"
+            strokeWidth="1"
+          />
+          {/* Subtle top specular glass whisper */}
+          <motion.path
+            initial={false}
+            animate={{
+              opacity: isHover ? 0.14 : 0.08,
+              y: isHover ? -8 : 0,
+            }}
+            transition={{ duration: 0.28, ease: SMOOTH_EASE }}
+            d="M 40 24 Q 56 17 72 24"
+            fill="none"
+            stroke="rgba(255,255,255,0.9)"
+            strokeWidth="1.2"
+            strokeLinecap="round"
+          />
+        </svg>
+
+        <div className="relative z-10">
+          <CompanionEyes
+            variant="tray"
+            expressionOverride={isHover ? "eager" : "contented"}
+            disableBlink
+            lookX={isHover ? look.x * 0.45 : 0}
+            lookY={isHover ? -0.38 : 0.06}
+          />
+        </div>
+      </motion.div>
+    </div>
+  );
+}
+
+/**
+ * Stage 3 (processing) & upload state: rolling mini black eye-orb riding along
+ * the leading edge of a 380px emerald-mint progress bar, popping to 38px with
+ * contented curved eyes (◡ ◡) and a blooming green checkmark badge at 100%.
+ */
+function RollingProgressView({
+  label,
+  percent,
+  popped,
+}: {
+  label: string;
+  percent: number;
+  popped: boolean;
+}) {
+  const clamped = Math.max(0, Math.min(100, percent));
+  const orbSize = popped ? 38 : 22;
+
+  return (
+    <div className="flex h-full w-full flex-col items-center justify-center px-8 pb-3">
+      <div className="w-full max-w-[380px]">
+        <div className="mb-3.5 flex items-baseline justify-between gap-3">
+          <span className="min-w-0 truncate text-[12.5px] font-medium tracking-[-0.01em] text-white/70">
+            {label}
+          </span>
+          <span className="tabular-nums shrink-0 text-[12.5px] font-semibold text-white/92">
+            {Math.round(clamped)}%
+          </span>
+        </div>
+
+        {/* Sleek horizontal track with rolling mini-orb riding the leading edge */}
+        <div className="relative flex h-[40px] w-full items-center">
+          <div className="relative h-[6px] w-full overflow-hidden rounded-full bg-white/[0.12]">
+            <div
+              className="h-full rounded-full"
+              style={{
+                width: `${clamped}%`,
+                background:
+                  "linear-gradient(90deg, rgba(52,211,153,0.68) 0%, rgba(110,231,183,0.96) 100%)",
+                boxShadow: "0 0 12px rgba(52, 211, 153, 0.36)",
+                transition: "width 60ms linear",
+              }}
+            />
+          </div>
+
+          {/* Gliding mini black eye-orb */}
+          <div
+            className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2"
+            style={{
+              left: `${clamped}%`,
+              transition: "left 60ms linear",
+            }}
+          >
+            <motion.div
+              initial={false}
+              animate={{
+                width: orbSize,
+                height: orbSize,
+              }}
+              transition={SPRING_POP}
+              style={{
+                backgroundColor: "#050507",
+                boxShadow: popped
+                  ? "inset 0 1px 0 rgba(255,255,255,0.22), 0 0 0 1px rgba(110,231,183,0.45), 0 0 18px rgba(52,211,153,0.28), 0 8px 18px rgba(0,0,0,0.42)"
+                  : "inset 0 1px 0 rgba(255,255,255,0.20), 0 0 0 1px rgba(255,255,255,0.22), 0 4px 12px rgba(0,0,0,0.42)",
+              }}
+              className="relative flex items-center justify-center rounded-full"
+            >
+              <CompanionEyes
+                variant={popped ? "miniPop" : "mini"}
+                expressionOverride={popped ? "contented" : "idle"}
+                disableBlink
+                lookX={popped ? 0 : 0.55}
+                lookY={0}
+              />
+
+              {/* Green checkmark badge blooming neatly at the top edge at 100% */}
+              <AnimatePresence>
+                {popped && (
+                  <motion.span
+                    key="tray-done-badge"
+                    initial={{ scale: 0, opacity: 0, y: 4 }}
+                    animate={{ scale: 1, opacity: 1, y: 0 }}
+                    exit={{ scale: 0, opacity: 0 }}
+                    transition={SPRING_POP}
+                    className="absolute -right-[5px] -top-[6px] flex h-[17px] w-[17px] items-center justify-center rounded-full bg-emerald-400 text-[#04140d] shadow-[0_0_10px_rgba(52,211,153,0.65),0_2px_6px_rgba(0,0,0,0.35)]"
+                  >
+                    <Check className="h-[10px] w-[10px] stroke-[3.4]" />
+                  </motion.span>
+                )}
+              </AnimatePresence>
+            </motion.div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 76px pitch-black ready orb that smoothly wakes up from contented blink into lively blinking eyes. */
+function ReadyOrb({
+  look,
+  expression,
+  shake = false,
+}: {
+  look: { x: number; y: number };
+  expression: "wake" | "happy" | "shake";
+  shake?: boolean;
+}) {
+  const [waking, setWaking] = useState(expression === "wake");
+  const orbControls = useAnimationControls();
+
+  useEffect(() => {
+    if (expression !== "wake") {
+      setWaking(false);
+      return;
+    }
+    setWaking(true);
+    const id = window.setTimeout(() => setWaking(false), 260);
+    return () => window.clearTimeout(id);
+  }, [expression]);
+
+  useEffect(() => {
+    if (!shake) {
+      orbControls.set({ x: 0 });
+      return;
+    }
+    void orbControls.start({
+      x: [0, -8, 8, -5.5, 5.5, -2.5, 0],
+      transition: { duration: 0.62, ease: "easeInOut" },
+    });
+  }, [shake, orbControls]);
+
+  const override =
+    expression === "happy" ? "happy" : waking ? "contented" : undefined;
+
+  return (
+    <motion.div
+      animate={orbControls}
+      style={{
+        width: 76,
+        height: 76,
+        backgroundColor: "#050507",
+        boxShadow:
+          expression === "happy"
+            ? "inset 0 1px 0 rgba(255,255,255,0.18), 0 0 0 1px rgba(110,231,183,0.36), 0 0 18px rgba(52,211,153,0.18), 0 12px 26px rgba(0,0,0,0.40)"
+            : "inset 0 1px 0 rgba(255,255,255,0.15), 0 0 0 1px rgba(255,255,255,0.16), 0 12px 26px rgba(0,0,0,0.38)",
+      }}
+      className="relative flex shrink-0 items-center justify-center rounded-full"
+    >
+      <CompanionEyes
+        variant="ready"
+        expressionOverride={override}
+        disableBlink={Boolean(override)}
+        lookX={expression === "happy" ? 0 : look.x * 0.72}
+        lookY={expression === "happy" ? 0 : look.y * 0.55}
+      />
+    </motion.div>
+  );
+}
+
+export function TraySlide({
+  stage,
+  dragFileCount,
+  stagedFiles,
+  keptFiles,
+  progressPercent,
+  progressPopped,
+  progressLabel,
+  lastSentUrl,
+  lastSentBrave,
+  browserLabel,
+  lastSentNames,
+  error,
+  agenda,
+  look,
+  onMailInBrave,
+  onKeepStaged,
+  onDismissStaged,
+  onOpenDraftAgain,
+  onDone,
+  onReconnectGoogleForGmail,
+  onCancelGoogleSignIn,
+  onGoToCalendarConnect,
+  onKeepOverLimit,
+  onRetryLast,
+  onOpenKeptFile,
+  onRevealKeptFile,
+  onRemoveKeptFile,
+  onClearKeptFiles,
+}: TraySlideProps) {
+  const stagedLabel = trayLabelForFiles(stagedFiles);
+  const totalBytes = stagedFiles.reduce((sum, f) => sum + f.sizeBytes, 0);
+  const isPlural = stagedFiles.length > 1;
+  const sentCount = lastSentNames.length;
+  const sentLabel =
+    sentCount === 1
+      ? lastSentNames[0]
+      : sentCount > 1
+        ? `${sentCount} files`
+        : stagedLabel;
+
+  return (
+    <div className="relative h-full w-full px-4 pb-3 pt-1">
+      <AnimatePresence mode="wait" initial={false}>
+        {/* ================= STAGE 1 & 2: DRAG HOVER + SWALLOW GULP ================= */}
+        {(stage === "hover" || stage === "gulping") && (
+          <motion.div
+            key="tray-hover-gulp"
+            initial={{ opacity: 0, scale: 0.985 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.98 }}
+            transition={{ duration: 0.22, ease: SMOOTH_EASE }}
+            style={{
+              border:
+                stage === "hover"
+                  ? "1px dashed rgba(255,255,255,0.22)"
+                  : "1px dashed rgba(255,255,255,0.12)",
+            }}
+            className="flex h-full w-full flex-col items-center justify-center rounded-2xl bg-white/[0.025] transition-colors duration-300"
+          >
+            <HoverGulpOrb
+              stage={stage}
+              dragFileCount={dragFileCount}
+              look={look}
+            />
+
+            <motion.div
+              animate={{
+                opacity: stage === "hover" ? 1 : 0.45,
+                y: stage === "hover" ? 0 : 2,
+              }}
+              transition={{ duration: 0.24, ease: SMOOTH_EASE }}
+              className="mt-1.5 text-[15px] font-semibold tracking-[-0.02em] text-white/95"
+            >
+              {stage === "hover" ? "Let go, I'll take it" : "Got it"}
+            </motion.div>
+
+            <motion.div
+              animate={{
+                opacity: stage === "hover" ? 1 : 0,
+                y: stage === "hover" ? 0 : 4,
+              }}
+              transition={{ duration: 0.2, ease: SMOOTH_EASE }}
+              className="mt-2 flex items-center gap-2"
+            >
+              <span className="inline-flex items-center gap-1 rounded-full border border-white/[0.10] bg-white/[0.06] px-2.5 py-0.5 text-[10.5px] font-medium text-white/64">
+                <Mail className="h-2.5 w-2.5 text-white/60" />
+                Mail
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-full border border-white/[0.10] bg-white/[0.06] px-2.5 py-0.5 text-[10.5px] font-medium text-white/64">
+                <Package className="h-2.5 w-2.5 text-white/60" />
+                Keep
+              </span>
+            </motion.div>
+          </motion.div>
+        )}
+
+        {/* ================= STAGE 3: ROLLING MINI-ORB PROGRESS (+ UPLOAD) ================= */}
+        {(stage === "processing" || stage === "uploading") && (
+          <motion.div
+            key={stage === "processing" ? "tray-processing" : "tray-uploading"}
+            initial={{ opacity: 0, scale: 0.98 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.985 }}
+            transition={{ duration: 0.24, ease: SMOOTH_EASE }}
+            className="h-full w-full"
+          >
+            <RollingProgressView
+              label={progressLabel}
+              percent={progressPercent}
+              popped={progressPopped}
+            />
+          </motion.div>
+        )}
+
+        {/* ================= STAGE 4: READY & ACTION VIEW ================= */}
+        {stage === "ready" && (
+          <motion.div
+            key="tray-ready"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.28, ease: SMOOTH_EASE }}
+            className="flex h-full w-full items-center justify-center gap-6 px-6 pb-2"
+          >
+            <ReadyOrb look={look} expression="wake" />
+
+            <div className="flex min-w-0 max-w-[340px] flex-1 flex-col">
+              <div
+                title={stagedFiles.map((f) => f.name).join(", ")}
+                className="truncate text-[17.5px] font-semibold leading-tight tracking-[-0.025em] text-white/96"
+              >
+                {stagedLabel} {isPlural ? "are" : "is"} ready.
+              </div>
+              <div className="mt-1 flex items-center gap-1.5 text-[12px] font-medium text-white/56">
+                <span>What do you want to do with {isPlural ? "them" : "it"}?</span>
+                {totalBytes > 0 && (
+                  <span className="tabular-nums text-white/38">
+                    · {formatBytes(totalBytes)}
+                  </span>
+                )}
+              </div>
+
+              <div className="mt-4 flex items-center gap-2">
+                <motion.button
+                  type="button"
+                  whileHover={{ scale: 1.025, y: -1 }}
+                  whileTap={{ scale: 0.97 }}
+                  transition={SPRING_BTN}
+                  onClick={() => onMailInBrave(stagedFiles)}
+                  data-no-swipe="true"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-white px-4 py-2 text-[12.5px] font-semibold tracking-[-0.015em] text-[#0c0d10] shadow-[0_6px_20px_rgba(0,0,0,0.28)] transition-colors hover:bg-white/92"
+                >
+                  <Mail className="h-3.5 w-3.5 stroke-[2.2]" />
+                  {browserLabel ? `Mail in ${browserLabel}` : "Mail in Gmail"}
+                </motion.button>
+
+                <motion.button
+                  type="button"
+                  whileHover={{ scale: 1.025, y: -1 }}
+                  whileTap={{ scale: 0.97 }}
+                  transition={SPRING_BTN}
+                  onClick={onKeepStaged}
+                  data-no-swipe="true"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/[0.16] bg-white/[0.09] px-3.5 py-2 text-[12.5px] font-medium tracking-[-0.01em] text-white/90 transition-colors hover:bg-white/[0.16] hover:text-white"
+                >
+                  Keep
+                </motion.button>
+
+                <motion.button
+                  type="button"
+                  whileHover={{ scale: 1.06 }}
+                  whileTap={{ scale: 0.92 }}
+                  transition={SPRING_BTN}
+                  onClick={onDismissStaged}
+                  data-no-swipe="true"
+                  aria-label="Dismiss"
+                  title="Dismiss"
+                  className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white/46 transition-colors hover:bg-white/[0.10] hover:text-white/88"
+                >
+                  <X className="h-4 w-4" />
+                </motion.button>
+              </div>
+            </div>
+          </motion.div>
+        )}
+
+        {/* ================= CONFIRMATION: READY IN BRAVE ================= */}
+        {stage === "sent" && (
+          <motion.div
+            key="tray-sent"
+            initial={{ opacity: 0, y: 5 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.28, ease: SMOOTH_EASE }}
+            className="flex h-full w-full items-center justify-center gap-6 px-6 pb-2"
+          >
+            <ReadyOrb look={look} expression="happy" />
+
+            <div className="flex min-w-0 max-w-[340px] flex-1 flex-col">
+              <div className="text-[17.5px] font-semibold leading-tight tracking-[-0.025em] text-white/96">
+                {browserLabel ? `Ready in ${browserLabel}` : lastSentBrave ? "Ready in Brave" : "Draft ready"}
+              </div>
+
+              <div className="mt-2 inline-flex max-w-full items-center gap-1.5 self-start rounded-full border border-emerald-400/22 bg-emerald-400/[0.08] px-2.5 py-1 text-[11.5px] font-medium text-white/86">
+                <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-400 text-[#04140d]">
+                  <Check className="h-2.5 w-2.5 stroke-[3.3]" />
+                </span>
+                <span className="truncate">{sentLabel} attached to blank draft</span>
+              </div>
+
+              <div className="mt-4 flex items-center gap-2">
+                {lastSentUrl && (
+                  <motion.button
+                    type="button"
+                    whileHover={{ scale: 1.025, y: -1 }}
+                    whileTap={{ scale: 0.97 }}
+                    transition={SPRING_BTN}
+                    onClick={onOpenDraftAgain}
+                    data-no-swipe="true"
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/[0.16] bg-white/[0.09] px-3.5 py-1.5 text-[12px] font-medium text-white/90 transition-colors hover:bg-white/[0.16] hover:text-white"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    Open again
+                  </motion.button>
+                )}
+
+                <motion.button
+                  type="button"
+                  whileHover={{ scale: 1.025, y: -1 }}
+                  whileTap={{ scale: 0.97 }}
+                  transition={SPRING_BTN}
+                  onClick={onDone}
+                  data-no-swipe="true"
+                  className="inline-flex cursor-pointer items-center rounded-full bg-white px-4 py-1.5 text-[12px] font-semibold text-[#0c0d10] shadow-[0_4px_14px_rgba(0,0,0,0.24)] transition-colors hover:bg-white/92"
+                >
+                  Done
+                </motion.button>
+              </div>
+            </div>
+          </motion.div>
+        )}
+
+        {/* ================= ERROR: OVER 25 MB / AUTH SCOPE / READ ERROR ================= */}
+        {stage === "error" && error && (
+          <motion.div
+            key={`tray-error-${error.kind}`}
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.25, ease: SMOOTH_EASE }}
+            className="flex h-full w-full items-center justify-center gap-6 px-6 pb-2"
+          >
+            <ReadyOrb look={look} expression="shake" shake />
+
+            <div className="flex min-w-0 max-w-[344px] flex-1 flex-col">
+              <div className="text-[16.5px] font-semibold leading-tight tracking-[-0.02em] text-white/96">
+                {error.headline}
+              </div>
+              {error.detail && (
+                <div className="mt-1 text-[12px] font-medium text-white/58">
+                  {error.detail}
+                </div>
+              )}
+
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                {error.kind === "missing_scope" && (
+                  <>
+                    {agenda.authInProgress ? (
+                      <>
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.14] bg-white/[0.08] px-3.5 py-1.5 text-[12px] font-medium text-white/85">
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          Waiting in browser…
+                        </span>
+                        <button
+                          type="button"
+                          onClick={onCancelGoogleSignIn}
+                          data-no-swipe="true"
+                          className="cursor-pointer rounded-full px-2.5 py-1.5 text-[11.5px] font-medium text-white/60 transition-colors hover:bg-white/[0.08] hover:text-white"
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : agenda.savedClientId && agenda.savedClientSecret ? (
+                      <motion.button
+                        type="button"
+                        whileHover={{ scale: 1.025, y: -1 }}
+                        whileTap={{ scale: 0.97 }}
+                        transition={SPRING_BTN}
+                        onClick={onReconnectGoogleForGmail}
+                        data-no-swipe="true"
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-white px-4 py-1.5 text-[12px] font-semibold text-[#0c0d10] shadow-[0_6px_18px_rgba(0,0,0,0.28)] transition-colors hover:bg-white/92"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        Reconnect Google for Gmail
+                      </motion.button>
+                    ) : (
+                      <motion.button
+                        type="button"
+                        whileHover={{ scale: 1.025, y: -1 }}
+                        whileTap={{ scale: 0.97 }}
+                        transition={SPRING_BTN}
+                        onClick={onGoToCalendarConnect}
+                        data-no-swipe="true"
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-white px-4 py-1.5 text-[12px] font-semibold text-[#0c0d10] transition-colors hover:bg-white/92"
+                      >
+                        Reconnect Google for Gmail
+                      </motion.button>
+                    )}
+                  </>
+                )}
+
+                {error.kind === "not_connected" && (
+                  <motion.button
+                    type="button"
+                    whileHover={{ scale: 1.025, y: -1 }}
+                    whileTap={{ scale: 0.97 }}
+                    transition={SPRING_BTN}
+                    onClick={onGoToCalendarConnect}
+                    data-no-swipe="true"
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-white px-4 py-1.5 text-[12px] font-semibold text-[#0c0d10] transition-colors hover:bg-white/92"
+                  >
+                    Connect Google
+                  </motion.button>
+                )}
+
+                {error.kind === "over_limit" && stagedFiles.length > 0 && (
+                  <motion.button
+                    type="button"
+                    whileHover={{ scale: 1.025, y: -1 }}
+                    whileTap={{ scale: 0.97 }}
+                    transition={SPRING_BTN}
+                    onClick={onKeepOverLimit}
+                    data-no-swipe="true"
+                    className="inline-flex cursor-pointer items-center rounded-full border border-white/[0.16] bg-white/[0.09] px-3.5 py-1.5 text-[12px] font-medium text-white/90 transition-colors hover:bg-white/[0.16]"
+                  >
+                    Keep locally
+                  </motion.button>
+                )}
+
+                {error.kind === "upload_failed" && stagedFiles.length > 0 && (
+                  <motion.button
+                    type="button"
+                    whileHover={{ scale: 1.025, y: -1 }}
+                    whileTap={{ scale: 0.97 }}
+                    transition={SPRING_BTN}
+                    onClick={onRetryLast}
+                    data-no-swipe="true"
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-[12px] font-semibold text-[#0c0d10] transition-colors hover:bg-white/92"
+                  >
+                    Try again
+                  </motion.button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={onDismissStaged}
+                  data-no-swipe="true"
+                  className="cursor-pointer rounded-full border border-white/[0.12] bg-white/[0.05] px-3 py-1.5 text-[12px] font-medium text-white/74 transition-colors hover:bg-white/[0.12] hover:text-white"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          </motion.div>
+        )}
+
+        {/* ================= EMPTY / KEPT FILES SHELF ================= */}
+        {stage === "empty" && (
+          <motion.div
+            key="tray-empty"
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.24, ease: SMOOTH_EASE }}
+            className="flex h-full w-full flex-col"
+          >
+            {keptFiles.length === 0 ? (
+              <div
+                style={{ border: "1px dashed rgba(255,255,255,0.16)" }}
+                className="flex h-full w-full flex-col items-center justify-center rounded-2xl bg-white/[0.02]"
+              >
+                <div
+                  style={{
+                    width: 56,
+                    height: 56,
+                    backgroundColor: "#050507",
+                    boxShadow:
+                      "inset 0 1px 0 rgba(255,255,255,0.14), 0 0 0 1px rgba(255,255,255,0.14), 0 10px 22px rgba(0,0,0,0.34)",
+                  }}
+                  className="flex items-center justify-center rounded-full"
+                >
+                  <CompanionEyes
+                    variant="monitor"
+                    lookX={look.x * 0.6}
+                    lookY={look.y * 0.5}
+                  />
+                </div>
+                <div className="mt-3 text-[14px] font-semibold tracking-[-0.015em] text-white/90">
+                  Drop a file here
+                </div>
+                <div className="mt-0.5 text-[11.5px] font-medium text-white/50">
+                  Drag onto the pill to mail in Brave or keep for later
+                </div>
+              </div>
+            ) : (
+              <div className="flex h-full w-full flex-col px-1 pt-0.5">
+                <div className="mb-2 flex items-center justify-between px-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[12.5px] font-semibold tracking-[-0.015em] text-white/90">
+                      Kept files
+                    </span>
+                    <span className="tabular-nums rounded-full bg-white/[0.08] px-1.5 py-0.5 text-[10px] font-medium text-white/62">
+                      {keptFiles.length}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {keptFiles.filter((f) => f.exists).length > 1 && (
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.96 }}
+                        transition={SPRING_BTN}
+                        onClick={() => onMailInBrave(keptFiles.filter((f) => f.exists))}
+                        data-no-swipe="true"
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-white px-2.5 py-1 text-[10.5px] font-semibold text-[#0c0d10] transition-colors hover:bg-white/92"
+                      >
+                        <Mail className="h-2.5 w-2.5" />
+                        Mail all
+                      </motion.button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={onClearKeptFiles}
+                      data-no-swipe="true"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-1 text-[10.5px] font-medium text-white/50 transition-colors hover:bg-white/[0.08] hover:text-white/85"
+                    >
+                      <Trash2 className="h-2.5 w-2.5" />
+                      Clear
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  data-scrollable="true"
+                  className="island-scroll flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pr-1"
+                >
+                  {keptFiles.map((file) => (
+                    <div
+                      key={file.id}
+                      className="group flex items-center justify-between gap-2.5 rounded-xl border border-white/[0.08] bg-white/[0.045] px-3 py-2 transition-colors hover:bg-white/[0.08]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => file.exists && onOpenKeptFile(file.path)}
+                        data-no-swipe="true"
+                        title={file.exists ? `Open ${file.path}` : "File moved or deleted"}
+                        className="flex min-w-0 flex-1 cursor-pointer flex-col text-left"
+                      >
+                        <span
+                          className={`truncate text-[12px] font-medium ${
+                            file.exists ? "text-white/92" : "text-white/40 line-through"
+                          }`}
+                        >
+                          {file.name}
+                        </span>
+                        <span className="tabular-nums text-[10px] text-white/46">
+                          {file.exists ? formatBytes(file.sizeBytes) : "Missing from disk"}
+                        </span>
+                      </button>
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        {file.exists && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onMailInBrave([file])}
+                              data-no-swipe="true"
+                              title="Mail in Brave"
+                              aria-label={`Mail ${file.name} in Brave`}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-white/[0.92] px-2.5 py-1 text-[10.5px] font-semibold text-[#0c0d10] transition-colors hover:bg-white"
+                            >
+                              <Mail className="h-2.5 w-2.5" />
+                              Mail
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onRevealKeptFile(file.path)}
+                              data-no-swipe="true"
+                              title="Show in Explorer"
+                              aria-label={`Show ${file.name} in Explorer`}
+                              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full text-white/52 transition-colors hover:bg-white/[0.12] hover:text-white"
+                            >
+                              <FolderOpen className="h-3 w-3" />
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onRemoveKeptFile(file.id)}
+                          data-no-swipe="true"
+                          title="Remove from Tray"
+                          aria-label={`Remove ${file.name}`}
+                          className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full text-white/42 transition-colors hover:bg-rose-500/20 hover:text-rose-200"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div
+                  style={{ borderTop: "1px dashed rgba(255,255,255,0.12)" }}
+                  className="mt-2 pt-1.5 text-center text-[10.5px] font-medium text-white/42"
+                >
+                  Drop more files anytime to mail or keep
+                </div>
+              </div>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
