@@ -3,6 +3,8 @@ export const ISLAND_GEOMETRY = {
   activePillWidth: 248,
   mediaPillWidth: 340,
   pillHeight: 40,
+  pillBackdropStripWidth: 420,
+  pillBackdropStripHeight: 44,
   panelWidth: 540,
   panelHeight: 275,
   calendarPanelWidth: 560,

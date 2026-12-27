@@ -16,6 +16,8 @@ pub const IDLE_PILL_WIDTH: f64 = 118.0;
 pub const ACTIVE_PILL_WIDTH: f64 = 248.0;
 pub const MEDIA_PILL_WIDTH: f64 = 340.0;
 pub const PILL_HEIGHT: f64 = 40.0;
+pub const PILL_BACKDROP_STRIP_WIDTH: f64 = 420.0;
+pub const PILL_BACKDROP_STRIP_HEIGHT: f64 = 44.0;
 pub const PANEL_WIDTH: f64 = 540.0;
 pub const PANEL_HEIGHT: f64 = 275.0;
 pub const CALENDAR_PANEL_WIDTH: f64 = 560.0;
@@ -832,29 +834,27 @@ mod win32 {
         out
     }
 
-    /// Captures the exact physical screen rectangle behind the native island window using GDI
-    /// `BitBlt`, then downscales smoothly in memory to a 24-bit top-down BMP data URL (zero disk
-    /// writes, zero extra crates). Because `WDA_EXCLUDEFROMCAPTURE` is enabled on the HWND, the
-    /// island itself never appears in the captured pixels.
-    pub fn capture_window_backdrop(window: &WebviewWindow) -> Option<String> {
-        let hwnd = window_hwnd(window)?;
+    /// Captures an arbitrary physical screen rectangle using GDI `BitBlt`, downscales 6x-8x
+    /// in memory with `HALFTONE`, and encodes a compact JPEG data URL (zero disk writes).
+    /// Because `WDA_EXCLUDEFROMCAPTURE` is enabled on the HWND, the island itself never appears.
+    fn capture_rect_as_jpeg_data_url(
+        src_x: i32,
+        src_y: i32,
+        src_w: i32,
+        src_h: i32,
+        max_dst_edge: f64,
+        min_dst_w: i32,
+        min_dst_h: i32,
+    ) -> Option<String> {
+        if src_w <= 0 || src_h <= 0 {
+            return None;
+        }
         unsafe {
-            let mut rect: RECT = std::mem::zeroed();
-            if GetWindowRect(hwnd, &mut rect) == 0 {
-                return None;
-            }
-            let src_w = rect.right - rect.left;
-            let src_h = rect.bottom - rect.top;
-            if src_w <= 0 || src_h <= 0 {
-                return None;
-            }
-
             let screen_dc = GetDC(std::ptr::null_mut());
             if screen_dc.is_null() {
                 return None;
             }
 
-            // Step 1: BitBlt ONLY the island's physical screen rect.
             let full_dc = CreateCompatibleDC(screen_dc);
             if full_dc.is_null() {
                 ReleaseDC(std::ptr::null_mut(), screen_dc);
@@ -867,16 +867,17 @@ mod win32 {
                 return None;
             }
             let old_full = SelectObject(full_dc, full_bmp);
-            let blt_ok = BitBlt(full_dc, 0, 0, src_w, src_h, screen_dc, rect.left, rect.top, SRCCOPY);
+            let blt_ok = BitBlt(full_dc, 0, 0, src_w, src_h, screen_dc, src_x, src_y, SRCCOPY);
 
             let mut result = None;
             if blt_ok != 0 {
-                // Step 2: Downscale 6x-8x in memory (max 160px on longest edge) for silky frosted
-                // blur and dramatically lower GPU texture + JS memory usage.
+                // Downscale 6x-8x in memory for silky frosted blur and minimal RAM usage.
                 let max_src = src_w.max(src_h) as f64;
-                let scale_down = (max_src / 160.0).max(6.0);
-                let dst_w = ((src_w as f64 / scale_down).round() as i32).clamp(48, 160);
-                let dst_h = ((src_h as f64 / scale_down).round() as i32).clamp(32, 160);
+                let scale_down = (max_src / max_dst_edge).max(6.0);
+                let dst_w = ((src_w as f64 / scale_down).round() as i32)
+                    .clamp(min_dst_w, max_dst_edge as i32);
+                let dst_h = ((src_h as f64 / scale_down).round() as i32)
+                    .clamp(min_dst_h, max_dst_edge as i32);
 
                 let small_dc = CreateCompatibleDC(screen_dc);
                 let small_bmp = CreateCompatibleBitmap(screen_dc, dst_w, dst_h);
@@ -970,6 +971,51 @@ mod win32 {
             DeleteDC(full_dc);
             ReleaseDC(std::ptr::null_mut(), screen_dc);
             result
+        }
+    }
+
+    /// Captures the exact physical screen rectangle behind the native island window using GDI
+    /// `BitBlt`, then downscales smoothly in memory to a compact JPEG data URL.
+    pub fn capture_window_backdrop(window: &WebviewWindow) -> Option<String> {
+        let hwnd = window_hwnd(window)?;
+        unsafe {
+            let mut rect: RECT = std::mem::zeroed();
+            if GetWindowRect(hwnd, &mut rect) == 0 {
+                return None;
+            }
+            capture_rect_as_jpeg_data_url(
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                160.0,
+                48,
+                32,
+            )
+        }
+    }
+
+    /// Captures ONLY the horizontal collapsed-pill strip (420x44 logical px) anchored to the
+    /// pill's corner (bottom-left or bottom-right). Downscaled 6x-8x to a ~1-2 KB JPEG so it
+    /// can stay permanently cached for blink-free idle <-> active <-> media width morphing.
+    pub fn capture_pill_strip_backdrop(window: &WebviewWindow, is_right: bool) -> Option<String> {
+        let hwnd = window_hwnd(window)?;
+        let scale = window_scale_factor(window, hwnd);
+        unsafe {
+            let mut rect: RECT = std::mem::zeroed();
+            if GetWindowRect(hwnd, &mut rect) == 0 {
+                return None;
+            }
+            let strip_w = (PILL_BACKDROP_STRIP_WIDTH * scale).round() as i32;
+            let strip_h = (PILL_BACKDROP_STRIP_HEIGHT * scale).round() as i32;
+            let src_x = if is_right {
+                rect.right - ((PAD_RIGHT + PILL_BACKDROP_STRIP_WIDTH) * scale).round() as i32
+            } else {
+                rect.left + (PAD_LEFT * scale).round() as i32
+            };
+            let src_y = rect.bottom
+                - ((PAD_BOTTOM + PILL_BACKDROP_STRIP_HEIGHT) * scale).round() as i32;
+            capture_rect_as_jpeg_data_url(src_x, src_y, strip_w, strip_h, 120.0, 56, 8)
         }
     }
 
@@ -1392,6 +1438,28 @@ pub fn capture_backdrop(window: WebviewWindow) -> Option<String> {
     #[cfg(not(target_os = "windows"))]
     {
         let _ = window;
+        None
+    }
+}
+
+#[tauri::command]
+pub fn capture_pill_backdrop(
+    window: WebviewWindow,
+    state: State<'_, WindowController>,
+) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        let is_right = state
+            .config
+            .lock()
+            .unwrap()
+            .position_preset
+            .eq_ignore_ascii_case("bottom-right");
+        return win32::capture_pill_strip_backdrop(&window, is_right);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, state);
         None
     }
 }

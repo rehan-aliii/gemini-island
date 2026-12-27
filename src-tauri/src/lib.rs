@@ -136,6 +136,7 @@ pub fn run() {
             window::get_theme,
             window::set_theme,
             window::capture_backdrop,
+            window::capture_pill_backdrop,
             window::set_memory_usage_low,
             get_demo_mode,
             quit_app,

@@ -92,7 +92,7 @@ const SPRING_MORPH = {
   type: "spring" as const,
   stiffness: 260,
   damping: 30,
-  mass: 0.95,
+  mass: 0.9,
 };
 
 const SPRING_HOVER = {
@@ -272,7 +272,7 @@ export function Island() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [theme, setTheme] = useState<IslandTheme>("glass");
   const [backdropUrl, setBackdropUrl] = useState<string | null>(null);
-  const [backdropGen, setBackdropGen] = useState(0);
+  const [pillBackdropUrl, setPillBackdropUrl] = useState<string | null>(null);
   const [calendarLoading, setCalendarLoading] = useState(false);
 
   const [agenda, setAgenda] = useState<CalendarAgenda>(makeInitialAgenda);
@@ -374,6 +374,7 @@ export function Island() {
   const wheelLockRef = useRef(0);
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
   const lastCaptureAtRef = useRef(0);
+  const lastPillCaptureAtRef = useRef(0);
 
   // Inline collapsed media pill vertical hover volume slider state
   const [volPopoverOpen, setVolPopoverOpen] = useState(false);
@@ -398,6 +399,20 @@ export function Island() {
     [],
   );
 
+  const refreshPillBackdrop = useCallback((force = false) => {
+    if (!isTauriEnv() || themeRef.current !== "glass") return;
+    const now = Date.now();
+    if (!force && now - lastPillCaptureAtRef.current < 180) return;
+    lastPillCaptureAtRef.current = now;
+    void ipc
+      .capturePillBackdrop()
+      .then((url) => {
+        if (!url) return;
+        setPillBackdropUrl((prev) => (prev === url ? prev : url));
+      })
+      .catch(() => {});
+  }, []);
+
   const refreshBackdrop = useCallback((force = false) => {
     if (!isTauriEnv() || themeRef.current !== "glass") return;
     const now = Date.now();
@@ -407,11 +422,7 @@ export function Island() {
       .captureBackdrop()
       .then((url) => {
         if (!url) return;
-        setBackdropUrl((prev) => {
-          if (prev === url) return prev;
-          setBackdropGen((g) => g + 1);
-          return url;
-        });
+        setBackdropUrl((prev) => (prev === url ? prev : url));
       })
       .catch(() => {});
   }, []);
@@ -750,17 +761,23 @@ export function Island() {
       }
       requestAnimationFrame(() => {
         void ipc.markReady().then(() => {
-          requestAnimationFrame(() => refreshBackdrop(true));
+          requestAnimationFrame(() => {
+            refreshPillBackdrop(true);
+            refreshBackdrop(true);
+          });
         });
       });
     };
 
     void hydrate();
 
-    const onResize = () => refreshBackdrop(true);
+    const onResize = () => {
+      refreshPillBackdrop(true);
+      if (expandedRef.current) refreshBackdrop(true);
+    };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
-  }, [refreshBackdrop, applyDemoData]);
+  }, [refreshBackdrop, refreshPillBackdrop, applyDemoData]);
 
   // Gentle 5-minute Google Calendar polling when connected.
   useEffect(() => {
@@ -1281,12 +1298,16 @@ export function Island() {
             event.payload === "obsidian" ? "obsidian" : "glass";
           themeRef.current = next;
           setTheme(next);
-          if (next === "glass") refreshBackdrop(true);
+          if (next === "glass") {
+            refreshPillBackdrop(true);
+            if (expandedRef.current) refreshBackdrop(true);
+          }
         }),
       );
       unlisteners.push(
         await listen("island-refresh-backdrop", () => {
-          refreshBackdrop(true);
+          refreshPillBackdrop(true);
+          if (expandedRef.current) refreshBackdrop(true);
         }),
       );
       unlisteners.push(
@@ -1312,7 +1333,7 @@ export function Island() {
     return () => {
       for (const unlisten of unlisteners) unlisten();
     };
-  }, [collapse, handleDroppedPaths, refreshBackdrop, refreshAntigravity]);
+  }, [collapse, handleDroppedPaths, refreshBackdrop, refreshPillBackdrop, refreshAntigravity]);
 
   // Escape collapses the panel smoothly (or closes menu / position editor first).
   useEffect(() => {
@@ -1355,9 +1376,12 @@ export function Island() {
     const next: IslandTheme = theme === "glass" ? "obsidian" : "glass";
     themeRef.current = next;
     setTheme(next);
-    if (next === "glass") refreshBackdrop(true);
+    if (next === "glass") {
+      refreshPillBackdrop(true);
+      if (expandedRef.current) refreshBackdrop(true);
+    }
     if (isTauriEnv()) void ipc.setTheme(next);
-  }, [theme, refreshBackdrop]);
+  }, [theme, refreshBackdrop, refreshPillBackdrop]);
 
   const visibleNavItems = preferences.showAntigravityTab
     ? NAV_ITEMS
@@ -1602,6 +1626,7 @@ export function Island() {
     if (isTauriEnv()) {
       void ipc.setWindowOffsets(marginLeft, marginBottom, nextPreset).then((next) => {
         setOffsets(next);
+        refreshPillBackdrop(true);
         refreshBackdrop(true);
       });
     }
@@ -1611,6 +1636,7 @@ export function Island() {
     if (isTauriEnv()) {
       void ipc.resetWindowOffsets().then((next) => {
         setOffsets(next);
+        refreshPillBackdrop(true);
         refreshBackdrop(true);
       });
     } else {
@@ -1746,9 +1772,9 @@ export function Island() {
                 }}
               />
 
-              {isGlass && backdropUrl && (
+              {isGlass && (backdropUrl || pillBackdropUrl) && (
                 <img
-                  src={backdropUrl}
+                  src={(backdropUrl || pillBackdropUrl) as string}
                   alt=""
                   aria-hidden="true"
                   draggable={false}
@@ -1890,7 +1916,6 @@ export function Island() {
             if (!expanded) {
               setPillHovered(true);
               if (isTauriEnv()) void ipc.setMemoryUsageLow(false);
-              if (isGlass) refreshBackdrop();
             }
           }}
           onPointerMove={handleContainerPointerMove}
@@ -1914,30 +1939,47 @@ export function Island() {
           {/* ================= FINISH 1: PURE CLEAR COLOR-NEUTRAL FROSTED GLASS ================= */}
           {isGlass && (
             <>
-              {backdropUrl && (
-                <motion.img
-                  key={backdropGen}
+              {/* Fixed-coordinate frosted backdrop: reveals/masks continuously as the pill stretches
+                  or collapses with zero blink, zero remount, and zero image distortion. */}
+              {backdropUrl ? (
+                <img
                   src={backdropUrl}
                   alt=""
                   aria-hidden="true"
                   draggable={false}
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                   style={{
                     position: "absolute",
-                    inset: 0,
-                    width: "100%",
-                    height: "100%",
-                    objectFit: "cover",
-                    objectPosition: "left bottom",
+                    ...(isRightAnchor
+                      ? { right: -ISLAND_GEOMETRY.padRight }
+                      : { left: -ISLAND_GEOMETRY.padLeft }),
+                    bottom: -ISLAND_GEOMETRY.padBottom,
+                    width: ISLAND_GEOMETRY.windowWidth,
+                    height: ISLAND_GEOMETRY.windowHeight,
+                    maxWidth: "none",
+                    objectFit: "fill",
                     filter: "blur(10px) saturate(145%) brightness(0.84)",
-                    transform: "scale(1.14)",
-                    transformOrigin: "center center",
                     pointerEvents: "none",
                   }}
                 />
-              )}
+              ) : pillBackdropUrl ? (
+                <img
+                  src={pillBackdropUrl}
+                  alt=""
+                  aria-hidden="true"
+                  draggable={false}
+                  style={{
+                    position: "absolute",
+                    ...(isRightAnchor ? { right: 0 } : { left: 0 }),
+                    bottom: 0,
+                    width: ISLAND_GEOMETRY.pillBackdropStripWidth,
+                    height: ISLAND_GEOMETRY.pillBackdropStripHeight,
+                    maxWidth: "none",
+                    objectFit: "cover",
+                    filter: "blur(10px) saturate(145%) brightness(0.84)",
+                    pointerEvents: "none",
+                  }}
+                />
+              ) : null}
 
               {/* Subtle neutral glass frost wash (zero purple tint, zero dark center cloud) */}
               <div
@@ -2002,7 +2044,7 @@ export function Island() {
           <div className="relative z-10 h-full w-full">
             <AnimatePresence initial={false}>
               {!expanded ? (
-                /* ================= STATES 1 & 2: IDLE (118×40) & ACTIVE PILL (248×40) ================= */
+                /* ================= STATES 1 & 2: IDLE (118×40), ACTIVE (248×40) & MEDIA PILL (340×40) ================= */
                 <motion.div
                   key="collapsed-pill"
                   initial={{ opacity: 0 }}
@@ -2019,11 +2061,15 @@ export function Island() {
                       expand();
                     }
                   }}
-                  className={`absolute inset-0 flex h-full w-full cursor-pointer items-center ${
-                    showActiveCapsule ? "justify-between px-3.5" : "justify-center"
-                  }`}
+                  className="absolute inset-0 h-full w-full cursor-pointer overflow-hidden"
                 >
-                  <div className="flex shrink-0 items-center justify-center">
+                  {/* Expressive eyes smoothly glide between centered idle (x=40) and pinned left (x=14) */}
+                  <motion.div
+                    initial={false}
+                    animate={{ x: showActiveCapsule ? 14 : 40 }}
+                    transition={SPRING_MORPH}
+                    className="pointer-events-none absolute inset-y-0 left-0 flex items-center justify-center"
+                  >
                     <CompanionEyes
                       variant={showActiveCapsule ? "active" : "idle"}
                       hovered={pillHovered}
@@ -2039,17 +2085,18 @@ export function Island() {
                       nudgeCue={focus.activeNudge !== null}
                       reaction={reaction}
                     />
-                  </div>
+                  </motion.div>
 
+                  {/* Inner active / media controls fade & slide gently inside the clipped pill mask */}
                   <AnimatePresence initial={false}>
                     {showActiveCapsule && (
                       <motion.div
                         key="active-strip"
-                        initial={{ opacity: 0, x: -8, filter: "blur(4px)" }}
-                        animate={{ opacity: 1, x: 0, filter: "blur(0px)" }}
-                        exit={{ opacity: 0, x: -6, filter: "blur(3px)" }}
-                        transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
-                        className="ml-3 flex min-w-0 flex-1 items-center justify-between gap-2.5"
+                        initial={{ opacity: 0, x: -6 }}
+                        animate={{ opacity: 1, x: 0 }}
+                        exit={{ opacity: 0, x: -6 }}
+                        transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                        className="absolute inset-y-0 left-0 right-0 flex min-w-0 items-center justify-between gap-2.5 pl-[56px] pr-3.5"
                       >
                         {focus.lockedIn && focus.activeNudge ? (
                           <>
@@ -2314,6 +2361,7 @@ export function Island() {
                               type="button"
                               onClick={() => {
                                 setMenuOpen(false);
+                                refreshPillBackdrop(true);
                                 refreshBackdrop(true);
                               }}
                               className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[11.5px] font-medium text-white/90 transition-colors hover:bg-white/12"

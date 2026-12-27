@@ -53,6 +53,9 @@ export const setVolumePopoverOpen = (
 export const captureBackdrop = (): Promise<string | null> =>
   invoke("capture_backdrop");
 
+export const capturePillBackdrop = (): Promise<string | null> =>
+  invoke("capture_pill_backdrop");
+
 export const setMemoryUsageLow = (low: boolean): Promise<void> =>
   invoke("set_memory_usage_low", { low });
 
