@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { Headphones, Plus, Sparkles } from "lucide-react";
 import { AudioVisualizer } from "./AudioVisualizer";
-import { CompanionEyes, useOrbBounce, type CompanionReaction } from "./CompanionFace";
+import { CompanionEyes, useOrbBounce, type CompanionReaction, type EyeExpression } from "./CompanionFace";
 import { MiniBatteryIcon } from "./MiniBatteryIcon";
 import { formatClock12hParts } from "../lib/time";
 import type {
@@ -23,6 +23,8 @@ interface HomeSlideProps {
   liveAudioActive: boolean;
   look: { x: number; y: number };
   reaction: CompanionReaction | null;
+  expressionOverride?: EyeExpression;
+  disableBlink?: boolean;
   bounceKey?: number;
   onLaunchGemini: () => void;
   onJumpToAntigravity: () => void;
@@ -55,6 +57,8 @@ export function HomeSlide({
   liveAudioActive,
   look,
   reaction,
+  expressionOverride,
+  disableBlink = false,
   bounceKey,
   onLaunchGemini,
   onJumpToAntigravity,
@@ -170,6 +174,8 @@ export function HomeSlide({
             audioActive={liveAudioActive}
             thinking={isAntigravityActive}
             boostWarm={false}
+            expressionOverride={expressionOverride}
+            disableBlink={disableBlink}
             reaction={reaction}
           />
         </motion.button>

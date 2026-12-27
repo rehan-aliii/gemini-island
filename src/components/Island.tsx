@@ -33,7 +33,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { CompanionEyes, type CompanionReaction } from "./CompanionFace";
+import { CompanionEyes, type CompanionReaction, type EyeExpression } from "./CompanionFace";
 import { AudioVisualizer } from "./AudioVisualizer";
 import { HomeSlide } from "./HomeSlide";
 import { AntigravitySlide } from "./AntigravitySlide";
@@ -300,6 +300,7 @@ export function Island() {
   });
   const [demoMode, setDemoMode] = useState(false);
   const [demoView, setDemoView] = useState<string | null>(null);
+  const [demoExpression, setDemoExpression] = useState<EyeExpression | undefined>(undefined);
 
   // Multi-provider Rust weather state (persisted active location, pinned cities, °F/°C)
   const [weather, setWeather] = useState<WeatherData | null>(null);
@@ -741,7 +742,38 @@ export function Island() {
         ]);
         if (view) {
           switch (view) {
+            case "idle":
+              setActivity(EMPTY_ACTIVITY);
+              setDisplayedActivity(EMPTY_ACTIVITY);
+              setPillActiveVisible(false);
+              setMedia(EMPTY_MEDIA);
+              setExpanded(false);
+              break;
             case "home":
+              setActiveSlide("home");
+              setExpanded(true);
+              break;
+            case "expr-idle":
+              setDemoExpression("idle");
+              setLook({ x: 0, y: 0 });
+              setActiveSlide("home");
+              setExpanded(true);
+              break;
+            case "expr-curious":
+              setDemoExpression("curious");
+              setLook({ x: 0.85, y: -0.22 });
+              setActiveSlide("home");
+              setExpanded(true);
+              break;
+            case "expr-eager":
+              setDemoExpression("eager");
+              setLook({ x: 0, y: -0.15 });
+              setActiveSlide("home");
+              setExpanded(true);
+              break;
+            case "expr-happy":
+              setDemoExpression("happy");
+              setLook({ x: 0, y: 0 });
               setActiveSlide("home");
               setExpanded(true);
               break;
@@ -2524,6 +2556,8 @@ export function Island() {
                               liveAudioActive={liveAudioActive}
                               look={look}
                               reaction={reaction}
+                              expressionOverride={demoExpression}
+                              disableBlink={Boolean(demoExpression)}
                               bounceKey={bounceKey}
                               onLaunchGemini={handleGeminiLaunch}
                               onJumpToAntigravity={() => goToSlide("antigravity")}

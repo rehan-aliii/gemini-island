@@ -4,28 +4,51 @@
 
 # Gemini Island
 
-**A lightweight, frosted-glass Dynamic Island for Windows 11.**
+**A tiny frosted-glass companion pill for Windows 11.**
+
+It sits quietly in the corner of your taskbar until you need it—giving you quick music and volume controls, AirPods & Bluetooth battery, a focus timer, study notes, and drag-and-drop Gmail attachments, all in one calm little place.
 
 <p>
   <a href="../../releases/latest"><img src="https://img.shields.io/badge/Windows-11-0078D6?style=flat-square&logo=windows11&logoColor=white" alt="Windows 11" /></a>
   <a href="../../releases/latest"><img src="https://img.shields.io/badge/Release-v1.0.0-6366F1?style=flat-square" alt="Latest Release v1.0.0" /></a>
-  <a href="https://tauri.app/"><img src="https://img.shields.io/badge/Rust%20%2B%20Tauri-2.x-24C8D8?style=flat-square&logo=tauri&logoColor=white" alt="Rust + Tauri 2" /></a>
-  <img src="https://img.shields.io/badge/RAM-%3C150%20MB-34D399?style=flat-square" alt="Low RAM Target" />
+  <img src="https://img.shields.io/badge/Memory-%3C150%20MB-34D399?style=flat-square" alt="Under 150 MB RAM" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-94A3B8?style=flat-square" alt="MIT License" /></a>
 </p>
 
 <p>
   <a href="../../releases/latest"><strong>Download Latest Release</strong></a> ·
+  <a href="#a-face-that-reacts-to-you"><strong>The Face</strong></a> ·
   <a href="#features"><strong>Features</strong></a> ·
-  <a href="#optional-extras"><strong>Setup &amp; Extras</strong></a> ·
-  <a href="#build-from-source"><strong>Build from Source</strong></a>
+  <a href="#optional-extras"><strong>Optional Extras</strong></a>
 </p>
 
 <br />
 
-<img src="docs/screenshots/hero-home.png" alt="Gemini Island Home — Frosted glass expanded pill with reactive eyes, clock, media status, and Bluetooth battery" width="760" />
+<img src="docs/screenshots/idle-pill.png" alt="Gemini Island tiny idle pill resting quietly on the taskbar" width="180" />
+<br />
+<sub><em>Sits quietly in the corner until you need it.</em></sub>
+
+<br /><br />
+
+<img src="docs/screenshots/hero-home.png" alt="Gemini Island expanded Home view" width="760" />
+<br />
+<sub><em>Click to expand—blends softly into your wallpaper with clear frosted glass (or switch to dark Obsidian anytime).</em></sub>
 
 </div>
+
+---
+
+## A Face That Reacts to You
+
+<div align="center">
+
+<img src="docs/screenshots/reactive-expressions.png" alt="Gemini Island companion expressions: Idle, Curious, Catching a File, and Happy" width="760" />
+
+</div>
+
+<p align="center">
+  Gemini Island isn't just another taskbar bar—it's a little companion that responds naturally throughout your day. It blinks quietly while idle, glances curiously toward your cursor, widens eagerly when you drag a file over, and gives a happy blink once you finish a task or send an attachment.
+</p>
 
 ---
 
@@ -36,102 +59,86 @@
     <td width="50%" valign="top">
       <img src="docs/screenshots/inline-volume.png" alt="Inline Media Pill and Vertical Hover Volume Slider" width="100%" />
       <br />
-      <strong>Inline Media &amp; Vertical Volume</strong><br />
-      Smoothly morphs in place when audio starts with native SMTC controls, live visualizer, and a vertical hover volume slider (0–100% native, or up to 150% with Equalizer APO).
+      <strong>Quick Music &amp; Volume Bar</strong><br />
+      When something starts playing, the pill smoothly stretches open with play/pause/skip buttons, a little visualizer, and a volume slider that pops straight up on hover.
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/music-bluetooth.png" alt="Music Tab with Synced Lyrics and Bluetooth Battery" width="100%" />
       <br />
-      <strong>Music &amp; Native Bluetooth Battery</strong><br />
-      Displays album art, playback controls, synced lyrics, and live Windows PnP battery percentage for connected headphones or earbuds—no vendor bloatware required.
+      <strong>Music &amp; Headphones Battery</strong><br />
+      See your album art, synced lyrics, and AirPods or Bluetooth headphones battery right next to your music—no extra apps needed.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <img src="docs/screenshots/lockin-summary.png" alt="Lock-In Mode Sand Timer Summary" width="100%" />
       <br />
-      <strong>Lock-In Timer &amp; Sand Summary</strong><br />
-      Track focused study sessions with break/water nudges and a cumulative time-share breakdown grouped by class or extracurricular tag.
+      <strong>Focus Timer &amp; Time Breakdown</strong><br />
+      Start a Lock-In session with gentle break and water reminders, then watch your study hours stack up by class or project.
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/study-toolkit.png" alt="Class-Synced Study Toolkit" width="100%" />
       <br />
       <strong>Class-Synced Study Panel</strong><br />
-      Keep course quick links, upcoming deadlines, an <em>Ask Later</em> scratchpad with one-click <strong>Send to Gemini</strong>, and a quick Spotify Study launcher in one view.
+      Keep your course links, upcoming deadlines, an <em>Ask Later</em> note pad with one-click <strong>Send to Gemini</strong>, and a quick Spotify Study button together in one view.
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <img src="docs/screenshots/tray-ready.png" alt="Drag-and-Drop File Tray to Gmail" width="100%" />
       <br />
-      <strong>Drag-and-Drop File Tray to Gmail</strong><br />
-      Drop files directly onto the pill to swallow, stage, and open a ready-to-send Gmail draft with attachments in your preferred browser.
+      <strong>Drop a File, Email It in Seconds</strong><br />
+      Drag any file onto the pill—the face swallows it and opens a ready-to-send Gmail draft with your file already attached.
     </td>
     <td width="50%" valign="top">
       <br />
-      <strong>Also Included</strong><br />
-      • <strong>Clear Frosted Glass &amp; Obsidian</strong> finishes with real in-memory GDI backdrop capture.<br />
-      • <strong>Expressive Companion Eyes</strong> that track your cursor, react to audio peaks, and celebrate completed tasks.<br />
-      • <strong>Google Calendar &amp; Tasks</strong> weekly agenda with Windows DPAPI-encrypted local OAuth tokens.<br />
-      • <strong>Universal Taskbar Alignment</strong> across stock Windows 11 taskbars, Windhawk docks, and 100%–200% DPI scales.<br />
-      • <strong>Isolated Demo Mode</strong> (<code>--demo</code>) for clean, zero-personal-data showcases.
+      <strong>Made to Stay Out of Your Way</strong><br />
+      • <strong>Clear frosted glass</strong> that matches your wallpaper, plus a dark <strong>Obsidian</strong> look.<br />
+      • <strong>Super lightweight</strong>—uses less memory than a single browser tab.<br />
+      • <strong>Live weather</strong> for any city, right out of the box.<br />
+      • <strong>Google Calendar &amp; Tasks</strong> to glance at your day without opening a browser.<br />
+      • <strong>Works with your taskbar</strong>—left or right corner, standard or custom docks.
     </td>
   </tr>
 </table>
 
 ---
 
-## Built Lightweight
+## Download & Setup
 
-Designed as a native Windows utility first—staying out of the way while consuming minimal resources.
-
-| Engineering Choice | How It Works |
-| --- | --- |
-| **Compact Native Binary** | Standalone Rust + Tauri 2 release executable (`~5.4 MB`, zero bundled Node runtime) |
-| **Low-RAM Discipline** | Targets `<150 MB` idle footprint via WebView2 `COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW`, on-demand tab polling, and a cached 6×–8× downscaled JPEG frosted pill strip |
-| **Native Win32 Integration** | Direct `windows` / `windows-sys` calls for Core Audio (WASAPI), PnP Bluetooth battery properties, `WDA_EXCLUDEFROMCAPTURE` GDI `BitBlt`, `Shell_TrayWnd` Z-order hooks, and dynamic `WS_EX_TRANSPARENT` click-through hit-testing |
-| **Keyless Weather Failover** | Multi-provider Rust weather client combining NOAA NWS, MET Norway, and Open-Meteo with zero API keys required |
-| **Local-First Privacy** | All preferences, notes, sand totals, and DPAPI-encrypted tokens live strictly in `%APPDATA%\gemini-island\` |
-
----
-
-## Installation
-
-1. Download the latest build from **[Releases](../../releases/latest)** — choose either the **portable `gemini-island.exe`** or the **installer** (`_x64-setup.exe` / `.msi`).
-2. Launch **Gemini Island** — it anchors cleanly along your taskbar and sits quietly in the system tray (no Alt+Tab clutter).
-3. Right-click the tray icon anytime to toggle visibility, switch **Glass / Obsidian**, adjust **Position & Offset**, or quit cleanly.
+1. Grab the latest build from **[Releases](../../releases/latest)** — pick the **portable `gemini-island.exe`** or the **installer** (`_x64-setup.exe` / `.msi`).
+2. Run **Gemini Island**. It docks cleanly along your taskbar and stays tucked in the system tray (no Alt+Tab clutter).
+3. Right-click the tray icon anytime to hide/show the pill, switch **Glass / Obsidian**, move it to the left or right corner, or quit.
 
 ---
 
 <a id="optional-extras"></a>
 
-## Setup & Optional Extras
+## Optional Extras & Tips
 
-Gemini Island works completely out of the box. Expand any section below if you want extra integrations or troubleshooting tips.
+Everything above works out of the box. Open any section below if you want a few extra perks.
 
 <details>
 <summary><strong>Windows SmartScreen ("Windows protected your PC")</strong></summary>
 
 <br />
 
-Because this is an unsigned indie build, Windows may display a SmartScreen prompt on first launch. Click **More info → Run anyway** to start the app.
-
-All Windows 11 machines ship with Microsoft Edge WebView2 Runtime pre-installed. If a machine ever reports it missing, install the official [Evergreen WebView2 Bootstrapper](https://developer.microsoft.com/en-us/microsoft-edge/webview2/).
+Because this is an independent, unsigned app, Windows may show a quick warning the first time you run it. Click **More info → Run anyway** to launch.
 
 </details>
 
 <details>
-<summary><strong>Optional: 150% Volume Boost with Equalizer APO</strong></summary>
+<summary><strong>Optional: 150% Volume Boost (Equalizer APO)</strong></summary>
 
 <br />
 
-By default, Gemini Island caps volume at `100%` using native Windows Core Audio (WASAPI). To unlock the amber `100%–150%` (+12 dB) boost zone:
+Normal volume goes from `0%` to `100%` automatically. If you want an extra `100%–150%` boost for quiet videos or laptops:
 
 1. Install **[Equalizer APO](https://sourceforge.net/projects/equalizerapo/)**.
-2. Select your primary speakers/headphones in the **Configurator** and reboot when prompted.
-3. Relaunch Gemini Island—the boost zone unlocks automatically and resets cleanly on exit.
+2. Choose your speakers or headphones during setup and restart Windows.
+3. Relaunch Gemini Island—the extra boost zone unlocks automatically and resets cleanly when you quit.
 
-If Equalizer APO's config folder isn't writable, run this in an **Administrator** PowerShell window:
+*(If it says Equalizer APO's folder isn't writable, run this in an **Administrator** PowerShell window:)*
 
 ```powershell
 icacls "C:\Program Files\EqualizerAPO\config" /grant "${env:USERNAME}:(OI)(CI)M" /T
@@ -140,49 +147,65 @@ icacls "C:\Program Files\EqualizerAPO\config" /grant "${env:USERNAME}:(OI)(CI)M"
 </details>
 
 <details>
-<summary><strong>Optional: Connecting Google Calendar &amp; Gmail Drafts (Personal Mode)</strong></summary>
+<summary><strong>Optional: Connect Google Calendar &amp; Gmail Attachments</strong></summary>
 
 <br />
 
-Create a free personal OAuth Desktop Client so calendar events, tasks, and dragged file drafts sync straight to your own Google account—zero domain, no server, and no 7-day token expiry in Personal use:
+Your calendar, tasks, and dragged file drafts connect directly to your own Google account—no middleman server, no domain needed, and your info stays saved privately on your PC:
 
-1. Open **[Google Cloud Console](https://console.cloud.google.com/)** and create a project (e.g., `Gemini Island`).
-2. Enable **Google Calendar API** and **Gmail API** under **APIs &amp; Services → Library**.
-3. Under **Google Auth Platform → Audience**, choose **External** (Personal/Testing) and add your Gmail address as a Test User.
+1. Open **[Google Cloud Console](https://console.cloud.google.com/)** and create a free project (e.g., `Gemini Island`).
+2. Turn on **Google Calendar API** and **Gmail API** under **APIs &amp; Services → Library**.
+3. Under **Google Auth Platform → Audience**, choose **External** (personal use) and add your Gmail address as a Test User.
 4. Under **Google Auth Platform → Clients**, create a **Desktop app** client and copy the **Client ID** and **Client Secret**.
-5. Open the **Calendar** tab inside Gemini Island, paste both values, and click **Connect Google**. Tokens are stored locally and encrypted with **Windows DPAPI**.
+5. Paste both into the **Calendar** tab inside Gemini Island and click **Connect Google**.
 
 </details>
 
 <details>
-<summary><strong>Troubleshooting / Custom Taskbar Positioning</strong></summary>
+<summary><strong>Move the Pill or Fix Taskbar Spacing</strong></summary>
 
 <br />
 
-- Gemini Island auto-detects taskbar height via `SPI_GETWORKAREA` across stock Windows 11 taskbars, custom Windhawk docks, and 100%–200% DPI scaling.
-- Right-click the tray icon → **Adjust Position/Offset** to switch between **Bottom-Left** and **Bottom-Right** presets or fine-tune X/Y pixel offsets.
-- Press `Esc` while the panel is open to collapse, or use the tray icon → **Toggle Pill** to hide/show instantly.
-- To preview without touching personal data, run `gemini-island.exe --demo` (or `.\scripts\launch-demo.ps1`).
+- Right-click the tray icon → **Adjust Position/Offset** to switch between **Bottom-Left** and **Bottom-Right** or nudge it pixel-by-pixel to fit any taskbar or dock.
+- Press `Esc` anytime while expanded to tuck it back into the corner.
+- Want to try it with clean sample data? Run `gemini-island.exe --demo` (or `.\scripts\launch-demo.ps1`).
 
 </details>
 
 ---
 
-## Build from Source
+<details>
+<summary><strong>For Developers: How It's Built &amp; Build From Source</strong></summary>
 
-**Prerequisites:** [Node.js 20+](https://nodejs.org/), [Rust (MSVC toolchain)](https://rustup.rs/), and Microsoft Edge WebView2 (pre-installed on Windows 11) with Visual Studio C++ Build Tools.
+<br />
+
+### Architecture
+
+| Layer | Details |
+| --- | --- |
+| **Desktop Shell** | [Tauri 2](https://tauri.app/) + Rust 2021 (`~5.4 MB` standalone release binary, zero bundled Node runtime) |
+| **Memory & Glass** | WebView2 `COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW` throttling when idle, on-demand tab polling, and 6×–8× downscaled JPEG backdrop capture via Win32 GDI `BitBlt` + `WDA_EXCLUDEFROMCAPTURE` |
+| **Windows APIs** | Direct `windows` / `windows-sys` calls for Core Audio (WASAPI), PnP Bluetooth battery properties, `Shell_TrayWnd` Z-order hooks, `SPI_GETWORKAREA` multi-DPI taskbar alignment, and dynamic `WS_EX_TRANSPARENT` click-through hit-testing |
+| **Privacy & Weather** | Local `%APPDATA%\gemini-island\` JSON + Windows DPAPI-encrypted OAuth tokens; keyless multi-provider Rust weather client (NOAA NWS, MET Norway, Open-Meteo failover) |
+| **Frontend** | React 19, TypeScript, Tailwind CSS v4, Framer Motion, Lucide Icons |
+
+### Build From Source
+
+**Prerequisites:** [Node.js 20+](https://nodejs.org/), [Rust (MSVC toolchain)](https://rustup.rs/), and Visual Studio C++ Build Tools (Edge WebView2 is pre-installed on Windows 11).
 
 ```powershell
 npm install
 npm run tauri build
 ```
 
-> Pass `npm run tauri build -- --no-bundle` if you only want the standalone portable `src-tauri/target/release/gemini-island.exe`.
+> Add `-- --no-bundle` to build only the standalone portable `src-tauri/target/release/gemini-island.exe`.
+
+</details>
 
 ---
 
 <div align="center">
 
-Released under the [MIT License](LICENSE).
+<sub>Made for Windows 11 · Released under the <a href="LICENSE">MIT License</a></sub>
 
 </div>
