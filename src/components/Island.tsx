@@ -55,6 +55,7 @@ import {
   DEMO_ANTIGRAVITY_SNAPSHOT,
   DEMO_AUDIO,
   DEMO_MEDIA,
+  DEMO_TRAY_FILES,
   DEMO_WEATHER_CONFIG,
   buildDemoAgenda,
   buildDemoWeather,
@@ -298,6 +299,7 @@ export function Island() {
     showAntigravityTab: true,
   });
   const [demoMode, setDemoMode] = useState(false);
+  const [demoView, setDemoView] = useState<string | null>(null);
 
   // Multi-provider Rust weather state (persisted active location, pinned cities, °F/°C)
   const [weather, setWeather] = useState<WeatherData | null>(null);
@@ -732,9 +734,44 @@ export function Island() {
       if (isDemo) {
         setDemoMode(true);
         applyDemoData();
+        const view = await ipc.getDemoView().catch(() => null);
+        setDemoView(view);
         await Promise.allSettled([
           ipc.getDisplayInfo().then(setDisplayInfo),
         ]);
+        if (view) {
+          switch (view) {
+            case "home":
+              setActiveSlide("home");
+              setExpanded(true);
+              break;
+            case "inline-volume":
+              setExpanded(false);
+              setVolPopoverOpen(true);
+              break;
+            case "music":
+              setActiveSlide("music");
+              setExpanded(true);
+              break;
+            case "lockin":
+            case "lockin-summary":
+              setActiveSlide("focus");
+              setExpanded(true);
+              break;
+            case "study":
+              setActiveSlide("study");
+              setExpanded(true);
+              break;
+            case "tray-ready":
+              setStagedFiles(DEMO_TRAY_FILES);
+              setTrayStage("ready");
+              setActiveSlide("tray");
+              setExpanded(true);
+              break;
+            default:
+              break;
+          }
+        }
       } else {
         await Promise.allSettled([
           ipc.getTodayAgenda().then(setAgenda),
@@ -2516,6 +2553,7 @@ export function Island() {
                               audioActive={liveAudioActive}
                               accentKind={activity.accentKind}
                               isActive={expanded && activeSlide === "music"}
+                              demoMode={demoMode}
                               onPlayPause={handlePlayPause}
                               onNext={handleNext}
                               onPrevious={handlePrevious}
@@ -2542,6 +2580,7 @@ export function Island() {
                               look={look}
                               bounceKey={bounceKey}
                               reaction={reaction}
+                              initialShowSummary={demoView === "lockin-summary"}
                               onWaterLogged={handleTaskCompleted}
                               onLockInStart={triggerBounce}
                               onLockInEnd={(saved) => {
@@ -2553,6 +2592,7 @@ export function Island() {
                           {activeSlide === "study" && (
                             <StudySlide
                               focus={focus}
+                              demoMode={demoMode}
                               onLaunchGemini={handleGeminiLaunch}
                             />
                           )}

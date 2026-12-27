@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import * as ipc from "../lib/ipc";
+import { buildDemoStudyData } from "../lib/demoData";
 import type { FocusModeController } from "../lib/useFocusMode";
 import type {
   StudyData,
@@ -32,6 +33,7 @@ import type {
 interface StudySlideProps {
   focus: FocusModeController;
   onLaunchGemini: () => void;
+  demoMode?: boolean;
 }
 
 const DEFAULT_SPOTIFY_URI = "spotify:genre:focus-page";
@@ -148,7 +150,7 @@ function shortSpotifyLabel(uri: string): string {
   return "Custom target";
 }
 
-export function StudySlide({ focus, onLaunchGemini }: StudySlideProps) {
+export function StudySlide({ focus, onLaunchGemini, demoMode = false }: StudySlideProps) {
   const [data, setData] = useState<StudyData>(EMPTY_STUDY_DATA);
   const [loaded, setLoaded] = useState(false);
 
@@ -220,9 +222,17 @@ export function StudySlide({ focus, onLaunchGemini }: StudySlideProps) {
   const [spotifyEditing, setSpotifyEditing] = useState(false);
   const [spotifyDraft, setSpotifyDraft] = useState("");
 
-  // Load persisted study_data.json once on mount
+  // Load persisted study_data.json once on mount (isolated demo data in Demo Mode)
   useEffect(() => {
     let alive = true;
+    if (demoMode) {
+      const demo = buildDemoStudyData();
+      setData(demo);
+      dataRef.current = demo;
+      setSelectedKey("class:thermodynamics ii");
+      setLoaded(true);
+      return;
+    }
     if (!isTauriEnv()) {
       setLoaded(true);
       return;
@@ -247,7 +257,7 @@ export function StudySlide({ focus, onLaunchGemini }: StudySlideProps) {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [demoMode]);
 
   // Keep textarea synced with the active class's saved note
   useEffect(() => {

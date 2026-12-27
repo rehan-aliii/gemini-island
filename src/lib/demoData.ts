@@ -6,7 +6,10 @@ import type {
   ExtracurricularItem,
   FocusSandData,
   LockInClassItem,
+  LyricsResult,
   MediaTrack,
+  StudyData,
+  TrayFileItem,
   WeatherConfig,
   WeatherData,
 } from "../types";
@@ -119,6 +122,42 @@ export function buildDemoAgenda(): CalendarAgenda {
   };
 }
 
+const DEMO_ALBUM_ART_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
+    <defs>
+      <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#0f172a"/>
+        <stop offset="50%" stop-color="#312e81"/>
+        <stop offset="100%" stop-color="#0ea5e9"/>
+      </linearGradient>
+      <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#fde047"/>
+        <stop offset="55%" stop-color="#fb7185"/>
+        <stop offset="100%" stop-color="#c084fc"/>
+      </linearGradient>
+    </defs>
+    <rect width="240" height="240" fill="url(#bg)"/>
+    <circle cx="120" cy="112" r="56" fill="url(#sun)" opacity="0.92"/>
+    <rect x="0" y="128" width="240" height="5" fill="#1e1b4b" opacity="0.45"/>
+    <rect x="0" y="139" width="240" height="6" fill="#1e1b4b" opacity="0.55"/>
+    <rect x="0" y="151" width="240" height="8" fill="#1e1b4b" opacity="0.65"/>
+    <rect x="0" y="164" width="240" height="76" fill="#0b1120" opacity="0.82"/>
+    <g stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.5">
+      <line x1="0" y1="180" x2="240" y2="180"/>
+      <line x1="0" y1="198" x2="240" y2="198"/>
+      <line x1="0" y1="220" x2="240" y2="220"/>
+      <line x1="120" y1="164" x2="20" y2="240"/>
+      <line x1="120" y1="164" x2="80" y2="240"/>
+      <line x1="120" y1="164" x2="160" y2="240"/>
+      <line x1="120" y1="164" x2="220" y2="240"/>
+    </g>
+    <circle cx="48" cy="44" r="2" fill="#fff" opacity="0.85"/>
+    <circle cx="192" cy="56" r="1.5" fill="#fff" opacity="0.7"/>
+    <circle cx="168" cy="30" r="1.2" fill="#bae6fd" opacity="0.9"/>
+    <circle cx="76" cy="70" r="1.2" fill="#fff" opacity="0.6"/>
+  </svg>`,
+)}`;
+
 export const DEMO_MEDIA: MediaTrack = {
   hasSession: true,
   title: "Midnight Drive",
@@ -131,10 +170,65 @@ export const DEMO_MEDIA: MediaTrack = {
   durationSecs: 236,
   positionSecs: 102,
   isPlaying: true,
-  thumbnailBase64: null,
+  thumbnailBase64: DEMO_ALBUM_ART_SVG,
   accentFrom: "#38BDF8",
   accentTo: "#A78BFA",
 };
+
+export const DEMO_LYRICS: LyricsResult = {
+  found: true,
+  synced: true,
+  lines: [
+    { timeMs: 60000, text: "Sodium lamps along the bay" },
+    { timeMs: 92000, text: "Static hums on channel nine" },
+    { timeMs: 100000, text: "City lights blur past the glass" },
+    { timeMs: 112000, text: "Chasing the horizon line" },
+    { timeMs: 126000, text: "Midnight echoes keep the time" },
+  ],
+};
+
+export const DEMO_TRAY_FILES: TrayFileItem[] = [
+  {
+    id: "demo-file-1",
+    path: "C:\\Demo\\Design_Report.pdf",
+    name: "Design_Report.pdf",
+    sizeBytes: 2_516_582,
+    mimeType: "application/pdf",
+    exists: true,
+    addedAt: Math.floor(Date.now() / 1000),
+  },
+];
+
+export function buildDemoStudyData(): StudyData {
+  return {
+    notesByClass: {
+      "class:thermodynamics ii":
+        "Ask Gemini to derive the Rankine cycle efficiency step by step and compare reheat vs regeneration.",
+    },
+    linksByClass: {
+      "class:thermodynamics ii": [
+        { id: "dl-1", label: "Lecture 12 Notes", target: "https://example.edu/thermo/l12" },
+        { id: "dl-2", label: "Steam Tables PDF", target: "C:\\Demo\\Steam_Tables.pdf" },
+        { id: "dl-3", label: "Canvas Course", target: "https://example.edu/canvas" },
+      ],
+    },
+    deadlines: [
+      {
+        id: "dd-1",
+        title: "Problem Set 4",
+        dueDate: localDateOffset(1),
+        classTag: "Thermodynamics II",
+      },
+      {
+        id: "dd-2",
+        title: "Lab Report Draft",
+        dueDate: localDateOffset(3),
+        classTag: "CAD Lab",
+      },
+    ],
+    spotifyTarget: "spotify:genre:focus-page",
+  };
+}
 
 export const DEMO_ACTIVITY: ActivityState = {
   mode: "media",

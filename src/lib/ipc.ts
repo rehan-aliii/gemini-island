@@ -93,6 +93,8 @@ export const setPreferences = (
 
 export const getDemoMode = (): Promise<boolean> => invoke("get_demo_mode");
 
+export const getDemoView = (): Promise<string | null> => invoke("get_demo_view");
+
 export const getTheme = (): Promise<IslandTheme> => invoke("get_theme");
 
 export const setTheme = (theme: IslandTheme): Promise<IslandTheme> =>

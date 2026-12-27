@@ -344,6 +344,9 @@ mod win32 {
     }
 
     pub fn exclude_from_capture_sync(hwnd: HWND) {
+        if crate::demo_allow_capture() {
+            return;
+        }
         unsafe {
             let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         }

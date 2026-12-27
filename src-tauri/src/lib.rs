@@ -13,6 +13,7 @@ mod weather;
 mod window;
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use tauri::{
     menu::{MenuBuilder, MenuItemBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -20,14 +21,28 @@ use tauri::{
 };
 
 static DEMO_MODE: AtomicBool = AtomicBool::new(false);
+static DEMO_ALLOW_CAPTURE: AtomicBool = AtomicBool::new(false);
+static DEMO_VIEW: OnceLock<Option<String>> = OnceLock::new();
 
 pub fn is_demo_mode() -> bool {
     DEMO_MODE.load(Ordering::Relaxed)
 }
 
+pub fn demo_allow_capture() -> bool {
+    is_demo_mode() && DEMO_ALLOW_CAPTURE.load(Ordering::Relaxed)
+}
+
 #[tauri::command]
 fn get_demo_mode() -> bool {
     is_demo_mode()
+}
+
+#[tauri::command]
+fn get_demo_view() -> Option<String> {
+    if !is_demo_mode() {
+        return None;
+    }
+    DEMO_VIEW.get().cloned().flatten()
 }
 
 #[tauri::command]
@@ -40,8 +55,20 @@ fn quit_app(app: AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let demo = std::env::args().any(|arg| arg == "--demo");
+    let args: Vec<String> = std::env::args().collect();
+    let demo = args.iter().any(|arg| arg == "--demo");
     DEMO_MODE.store(demo, Ordering::Relaxed);
+    if demo {
+        let allow_cap = args.iter().any(|arg| arg == "--demo-allow-capture");
+        DEMO_ALLOW_CAPTURE.store(allow_cap, Ordering::Relaxed);
+        let view = args
+            .iter()
+            .find_map(|arg| arg.strip_prefix("--demo-view=").map(|s| s.trim().to_string()))
+            .filter(|s| !s.is_empty());
+        let _ = DEMO_VIEW.set(view);
+    } else {
+        let _ = DEMO_VIEW.set(None);
+    }
 
     let app = tauri::Builder::default()
         .manage(window::WindowController::default())
@@ -139,6 +166,7 @@ pub fn run() {
             window::capture_pill_backdrop,
             window::set_memory_usage_low,
             get_demo_mode,
+            get_demo_view,
             quit_app,
             // Unified activity state
             activity::get_activity_state,

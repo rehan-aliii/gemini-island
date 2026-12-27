@@ -13,6 +13,7 @@ import { motion } from "framer-motion";
 import { AudioVisualizer } from "./AudioVisualizer";
 import { MiniBatteryIcon } from "./MiniBatteryIcon";
 import * as ipc from "../lib/ipc";
+import { DEMO_LYRICS } from "../lib/demoData";
 import { formatTime12h } from "../lib/time";
 import type { AccentKind, AudioSnapshot, LyricsResult, MediaTrack } from "../types";
 
@@ -23,6 +24,7 @@ interface MediaSlideProps {
   audioActive: boolean;
   accentKind: AccentKind;
   isActive: boolean;
+  demoMode?: boolean;
   onPlayPause: () => void;
   onNext: () => void;
   onPrevious: () => void;
@@ -47,6 +49,7 @@ export function MediaSlide({
   audioActive,
   accentKind,
   isActive,
+  demoMode = false,
   onPlayPause,
   onNext,
   onPrevious,
@@ -73,6 +76,11 @@ export function MediaSlide({
     ? `${track.title.trim()}|${track.artist.trim()}`
     : "";
   useEffect(() => {
+    if (demoMode) {
+      setLyrics(DEMO_LYRICS);
+      setLyricsLoading(false);
+      return;
+    }
     if (!isActive || !track.hasSession || !track.title.trim() || !isTauriEnv()) {
       if (!track.hasSession) setLyrics(null);
       return;
@@ -93,7 +101,7 @@ export function MediaSlide({
     return () => {
       cancelled = true;
     };
-  }, [isActive, trackKey, track.durationSecs, track.hasSession, track.title, track.artist]);
+  }, [demoMode, isActive, trackKey, track.durationSecs, track.hasSession, track.title, track.artist]);
 
   const activeLyricIdx = useMemo(() => {
     if (!lyrics?.found || lyrics.lines.length === 0) return -1;

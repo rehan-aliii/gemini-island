@@ -26,6 +26,7 @@ interface FocusSlideProps {
   onWaterLogged?: () => void;
   onLockInStart?: () => void;
   onLockInEnd?: (saved: boolean) => void;
+  initialShowSummary?: boolean;
 }
 
 const BREAK_PRESETS = [45, 50, 60, 0];
@@ -56,6 +57,7 @@ export function FocusSlide({
   onWaterLogged,
   onLockInStart,
   onLockInEnd,
+  initialShowSummary = false,
 }: FocusSlideProps) {
   const {
     lockedIn,
@@ -99,7 +101,7 @@ export function FocusSlide({
   const [ecDraft, setEcDraft] = useState("");
 
   // Full Lock-In Summary state
-  const [showSummary, setShowSummary] = useState(false);
+  const [showSummary, setShowSummary] = useState(initialShowSummary);
   const [summaryFilter, setSummaryFilter] = useState<SummaryFilter>("all");
   const [confirmReset, setConfirmReset] = useState(false);
 
