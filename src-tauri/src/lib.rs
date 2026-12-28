@@ -270,14 +270,14 @@ pub fn run() {
             phone_transfer::start_phone_transfer_text,
             phone_transfer::start_phone_transfer_clipboard,
             phone_transfer::stop_phone_transfer,
-            // Periodic Micro-Reminders (persisted local tasks + timed pill peek)
-            reminders::load_reminders,
-            reminders::add_reminder,
-            reminders::toggle_reminder_complete,
-            reminders::toggle_reminder_bell,
-            reminders::set_reminder_interval,
-            reminders::snooze_reminder,
-            reminders::delete_reminder,
+            // Unified Task Reminders (prefs for existing Calendar Tasks + timed pill peek)
+            reminders::load_task_reminder_prefs,
+            reminders::set_task_reminders_enabled,
+            reminders::set_task_reminder_interval,
+            reminders::toggle_task_reminder_mute,
+            reminders::snooze_task_reminders,
+            reminders::pop_legacy_reminder_titles,
+            reminders::clear_legacy_reminders_file,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Gemini Island");

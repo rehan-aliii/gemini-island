@@ -18,8 +18,8 @@ import type {
   PillMode,
   PositionPreset,
   PreferredBrowser,
-  ReminderTask,
   StudyData,
+  TaskReminderPrefs,
   TrayFileItem,
   TrayStageResult,
   WeatherConfig,
@@ -369,31 +369,30 @@ export const startPhoneTransferClipboard = (): Promise<PhoneTransferSession> =>
 export const stopPhoneTransfer = (): Promise<void> =>
   invoke("stop_phone_transfer");
 
-// Periodic Micro-Reminders
-export const loadReminders = (): Promise<ReminderTask[]> =>
-  invoke("load_reminders");
+// Unified Task Reminders (persisted prefs for existing Calendar Tasks)
+export const loadTaskReminderPrefs = (): Promise<TaskReminderPrefs> =>
+  invoke("load_task_reminder_prefs");
 
-export const addReminder = (
-  title: string,
-  remindEnabled = false,
-  intervalMinutes = 60,
-): Promise<ReminderTask[]> =>
-  invoke("add_reminder", { title, remindEnabled, intervalMinutes });
+export const setTaskRemindersEnabled = (
+  enabled: boolean,
+): Promise<TaskReminderPrefs> =>
+  invoke("set_task_reminders_enabled", { enabled });
 
-export const toggleReminderComplete = (id: string): Promise<ReminderTask[]> =>
-  invoke("toggle_reminder_complete", { id });
-
-export const toggleReminderBell = (id: string): Promise<ReminderTask[]> =>
-  invoke("toggle_reminder_bell", { id });
-
-export const setReminderInterval = (
-  id: string,
+export const setTaskReminderInterval = (
   intervalMinutes: number,
-): Promise<ReminderTask[]> =>
-  invoke("set_reminder_interval", { id, intervalMinutes });
+): Promise<TaskReminderPrefs> =>
+  invoke("set_task_reminder_interval", { intervalMinutes });
 
-export const snoozeReminder = (id: string): Promise<ReminderTask[]> =>
-  invoke("snooze_reminder", { id });
+export const toggleTaskReminderMute = (
+  taskId: string,
+): Promise<TaskReminderPrefs> =>
+  invoke("toggle_task_reminder_mute", { taskId });
 
-export const deleteReminder = (id: string): Promise<ReminderTask[]> =>
-  invoke("delete_reminder", { id });
+export const snoozeTaskReminders = (): Promise<TaskReminderPrefs> =>
+  invoke("snooze_task_reminders");
+
+export const popLegacyReminderTitles = (): Promise<string[]> =>
+  invoke("pop_legacy_reminder_titles");
+
+export const clearLegacyRemindersFile = (): Promise<void> =>
+  invoke("clear_legacy_reminders_file");

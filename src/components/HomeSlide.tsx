@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
-import { Bell, Headphones, Plus } from "lucide-react";
+import { Headphones, Plus } from "lucide-react";
 import { AiProviderIcon, getAiOpenLabel } from "./AiProviderIcon";
 import { getWorkspaceToolIcon, getWorkspaceToolLabel } from "./WorkspaceToolMeta";
 import { AudioVisualizer } from "./AudioVisualizer";
@@ -35,9 +35,6 @@ interface HomeSlideProps {
   onJumpToMusic: () => void;
   onJumpToCalendar: () => void;
   onJumpToVolume: () => void;
-  reminderArmedCount?: number;
-  reminderDueCount?: number;
-  onOpenReminders?: () => void;
 }
 
 function formatDate(now: Date): string {
@@ -73,9 +70,6 @@ export function HomeSlide({
   onJumpToMusic,
   onJumpToCalendar,
   onJumpToVolume,
-  reminderArmedCount = 0,
-  reminderDueCount = 0,
-  onOpenReminders,
 }: HomeSlideProps) {
   const aiOpenLabel = getAiOpenLabel(preferences);
   const toolHidden = preferences.workspaceTool === "hidden";
@@ -276,50 +270,21 @@ export function HomeSlide({
         )}
       </div>
 
-      {/* Subtle bottom-left quick AI launcher + Reminders pill toggle */}
-      <div className="absolute bottom-2.5 left-5 flex items-center gap-1.5">
-        <motion.button
-          type="button"
-          whileHover={{ scale: 1.025 }}
-          whileTap={{ scale: 0.97 }}
-          transition={{ type: "spring", stiffness: 280, damping: 26 }}
-          onClick={onLaunchAi}
-          data-no-swipe="true"
-          title={aiOpenLabel}
-          aria-label={aiOpenLabel}
-          className="flex h-6 cursor-pointer items-center gap-1 rounded-full px-1.5 text-white/52 transition-colors hover:bg-white/12 hover:text-white/92"
-        >
-          <AiProviderIcon provider={preferences.aiProvider} className="h-3.5 w-3.5" />
-          <Plus className="h-2.5 w-2.5 opacity-75" />
-        </motion.button>
-
-        {onOpenReminders && (
-          <motion.button
-            type="button"
-            whileHover={{ scale: 1.03 }}
-            whileTap={{ scale: 0.96 }}
-            transition={{ type: "spring", stiffness: 280, damping: 26 }}
-            onClick={onOpenReminders}
-            data-no-swipe="true"
-            title="Reminders"
-            aria-label="Open Reminders"
-            className={`relative flex h-6 cursor-pointer items-center gap-1 rounded-full px-2 text-[10px] font-medium transition-colors ${
-              reminderDueCount > 0
-                ? "bg-amber-300/20 text-amber-200 hover:bg-amber-300/30"
-                : reminderArmedCount > 0
-                  ? "bg-white/[0.06] text-white/70 hover:bg-white/[0.14] hover:text-white"
-                  : "text-white/46 hover:bg-white/12 hover:text-white/90"
-            }`}
-          >
-            <Bell className="h-3 w-3" />
-            {reminderDueCount > 0 ? (
-              <span className="tabular-nums font-semibold">{reminderDueCount}</span>
-            ) : reminderArmedCount > 0 ? (
-              <span className="tabular-nums">{reminderArmedCount}</span>
-            ) : null}
-          </motion.button>
-        )}
-      </div>
+      {/* Subtle bottom-left quick AI launcher button */}
+      <motion.button
+        type="button"
+        whileHover={{ scale: 1.025 }}
+        whileTap={{ scale: 0.97 }}
+        transition={{ type: "spring", stiffness: 280, damping: 26 }}
+        onClick={onLaunchAi}
+        data-no-swipe="true"
+        title={aiOpenLabel}
+        aria-label={aiOpenLabel}
+        className="absolute bottom-2.5 left-5 flex h-6 cursor-pointer items-center gap-1 rounded-full px-1.5 text-white/52 transition-colors hover:bg-white/12 hover:text-white/92"
+      >
+        <AiProviderIcon provider={preferences.aiProvider} className="h-3.5 w-3.5" />
+        <Plus className="h-2.5 w-2.5 opacity-75" />
+      </motion.button>
     </div>
   );
 }

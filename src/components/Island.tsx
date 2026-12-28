@@ -17,6 +17,7 @@ import {
   BookOpen,
   Calendar,
   Check,
+  ChevronRight,
   CloudSun,
   Droplets,
   Home,
@@ -56,7 +57,6 @@ import {
 import { CalendarSlide } from "./CalendarSlide";
 import { VolumeSlide } from "./VolumeSlide";
 import { PositionEditor } from "./PositionEditor";
-import { RemindersPanel } from "./RemindersPanel";
 
 const OnboardingWizard = lazy(() => import("./OnboardingWizard"));
 import {
@@ -73,7 +73,7 @@ import * as ipc from "../lib/ipc";
 import { formatElapsedClock } from "../lib/time";
 import { WEATHER_REFRESH_MS } from "../lib/weather";
 import { useFocusMode } from "../lib/useFocusMode";
-import { useReminders } from "../lib/useReminders";
+import { useTaskReminders } from "../lib/useReminders";
 import {
   ISLAND_GEOMETRY,
   SLIDE_ORDER,
@@ -362,10 +362,10 @@ export function Island() {
   phoneStatusRef.current = phoneStatus;
   const phoneCountdownRef = useRef<number | undefined>(undefined);
 
-  // Periodic Micro-Reminders drawer & brief happy blink hold on peek completion
-  const [remindersOpen, setRemindersOpen] = useState(false);
+  // Unified Task Reminders brief happy blink hold on peek completion
   const [peekHappyHold, setPeekHappyHold] = useState(false);
   const peekHappyTimerRef = useRef<number | undefined>(undefined);
+  const legacyMigratedRef = useRef(false);
 
   // Companion eye tracking, live reaction & organic bubble bounce state
   const [pillHovered, setPillHovered] = useState(false);
@@ -625,7 +625,59 @@ export function Island() {
     !volPopoverOpen &&
     !dragActiveRef.current &&
     !(focus.lockedIn && focus.activeNudge);
-  const reminders = useReminders({ demoMode, canPeek: canReminderPeek });
+  const handleCompleteTaskById = useCallback((id: string) => {
+    if (isTauriEnv() && !demoMode) {
+      void ipc.toggleCalendarTask(id).then(setAgenda);
+    } else {
+      setAgenda((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) =>
+          t.id === id ? { ...t, completed: true } : t,
+        ),
+      }));
+    }
+  }, [demoMode]);
+
+  const reminders = useTaskReminders({
+    tasks: agenda.tasks,
+    todayDate: agenda.todayDate,
+    demoMode,
+    canPeek: canReminderPeek,
+    onCompleteTask: handleCompleteTaskById,
+  });
+
+  // One-time safe migration: move any uncompleted legacy reminders.json item into the unified Calendar Tasks list.
+  useEffect(() => {
+    if (!agenda.connected || demoMode || !isTauriEnv() || legacyMigratedRef.current) {
+      return;
+    }
+    legacyMigratedRef.current = true;
+    void ipc
+      .popLegacyReminderTitles()
+      .then(async (titles) => {
+        if (!titles || titles.length === 0) return;
+        const existingLower = new Set(
+          agenda.tasks.map((t) => t.title.trim().toLowerCase()),
+        );
+        let allOk = true;
+        for (const title of titles) {
+          if (existingLower.has(title.trim().toLowerCase())) continue;
+          try {
+            const updated = await ipc.addCalendarTask(title, agenda.todayDate);
+            setAgenda(updated);
+            if (updated.syncError) {
+              allOk = false;
+            }
+          } catch {
+            allOk = false;
+          }
+        }
+        if (allOk) {
+          await ipc.clearLegacyRemindersFile().catch(() => {});
+        }
+      })
+      .catch(() => {});
+  }, [agenda.connected, agenda.todayDate, demoMode]);
 
   const isCalendarExpanded =
     expanded && !editingPosition && activeSlide === "calendar";
@@ -1175,14 +1227,11 @@ export function Island() {
     (id: string) => {
       triggerBounce();
       triggerReaction("happy");
-      const lastOne = reminders.dueQueue.length <= 1;
-      if (lastOne) {
-        setPeekHappyHold(true);
-        window.clearTimeout(peekHappyTimerRef.current);
-        peekHappyTimerRef.current = window.setTimeout(() => {
-          setPeekHappyHold(false);
-        }, 780);
-      }
+      setPeekHappyHold(true);
+      window.clearTimeout(peekHappyTimerRef.current);
+      peekHappyTimerRef.current = window.setTimeout(() => {
+        setPeekHappyHold(false);
+      }, 780);
       reminders.completeFromPeek(id);
     },
     [reminders, triggerBounce, triggerReaction],
@@ -1196,7 +1245,6 @@ export function Island() {
     dragActiveRef.current = false;
     setEditingPosition(false);
     setMenuOpen(false);
-    setRemindersOpen(false);
     setExpanded(false);
     setLook({ x: 0, y: 0 });
     if (trayStageRef.current === "sent" || trayStageRef.current === "hover") {
@@ -1818,7 +1866,6 @@ export function Island() {
     (target: SlideId) => {
       setEditingPosition(false);
       setMenuOpen(false);
-      setRemindersOpen(false);
       triggerBounce();
       const navItem = visibleNavItems.find((n) => n.id === target);
       if (navItem) {
@@ -2843,25 +2890,27 @@ export function Island() {
                               </span>
                               <span className="truncate text-[12px] font-semibold tracking-[-0.015em] text-white/95 drop-shadow-[0_1px_2px_rgba(0,0,0,0.3)]">
                                 {peekHappyHold
-                                  ? "All done!"
-                                  : reminders.activePeek?.title ?? "Reminder"}
+                                  ? "Task done!"
+                                  : reminders.activePeekTask?.title ?? "Task reminder"}
                               </span>
-                              {!peekHappyHold && reminders.dueQueue.length > 1 && (
+                              {!peekHappyHold && reminders.eligibleTasks.length > 1 && (
                                 <button
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     reminders.cyclePeek();
                                   }}
-                                  title="Next due reminder"
-                                  className="tabular-nums shrink-0 cursor-pointer rounded-full bg-white/[0.12] px-1.5 py-0.5 text-[9.5px] font-semibold text-white/80 transition-colors hover:bg-white/[0.22] hover:text-white"
+                                  title="Next task"
+                                  aria-label="Cycle to next task"
+                                  className="tabular-nums inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-full bg-white/[0.12] px-1.5 py-0.5 text-[9.5px] font-semibold text-white/84 transition-colors hover:bg-white/[0.22] hover:text-white"
                                 >
-                                  {reminders.activePeekIndex + 1}/{reminders.dueQueue.length}
+                                  {reminders.activePeekIndex + 1}/{reminders.eligibleTasks.length}
+                                  <ChevronRight className="h-2.5 w-2.5 opacity-80" />
                                 </button>
                               )}
                             </div>
 
-                            {!peekHappyHold && reminders.activePeek && (
+                            {!peekHappyHold && reminders.activePeekTask && (
                               <div className="flex shrink-0 items-center gap-1">
                                 <motion.button
                                   type="button"
@@ -2869,8 +2918,8 @@ export function Island() {
                                   transition={SPRING_HOVER}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    if (reminders.activePeek) {
-                                      handleReminderDoneFromPeek(reminders.activePeek.id);
+                                    if (reminders.activePeekTask) {
+                                      handleReminderDoneFromPeek(reminders.activePeekTask.id);
                                     }
                                   }}
                                   className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full bg-white px-2.5 text-[10.5px] font-semibold text-[#0c0d10] shadow-sm transition-colors hover:bg-white/92"
@@ -2884,9 +2933,7 @@ export function Island() {
                                   transition={SPRING_HOVER}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    if (reminders.activePeek) {
-                                      reminders.snoozeTask(reminders.activePeek.id);
-                                    }
+                                    reminders.snooze();
                                   }}
                                   className="inline-flex h-6 cursor-pointer items-center rounded-full border border-white/[0.14] bg-white/[0.08] px-2 text-[10.5px] font-medium text-white/84 transition-colors hover:bg-white/[0.16] hover:text-white"
                                 >
@@ -3179,26 +3226,6 @@ export function Island() {
                               type="button"
                               onClick={() => {
                                 setMenuOpen(false);
-                                setEditingPosition(false);
-                                setActiveSlide("home");
-                                setRemindersOpen(true);
-                              }}
-                              className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[11.5px] font-medium text-white/90 transition-colors hover:bg-white/12"
-                            >
-                              <span className="flex items-center gap-2.5">
-                                <Bell className="h-3.5 w-3.5 text-amber-200/85" />
-                                Reminders
-                              </span>
-                              {reminders.armedCount > 0 && (
-                                <span className="tabular-nums rounded-full bg-white/[0.10] px-1.5 py-0.5 text-[9.5px] font-semibold text-white/75">
-                                  {reminders.armedCount}
-                                </span>
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setMenuOpen(false);
                                 setEditingPosition(true);
                               }}
                               className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[11.5px] font-medium text-white/90 transition-colors hover:bg-white/12"
@@ -3327,37 +3354,26 @@ export function Island() {
                           className="h-full w-full"
                         >
                           {activeSlide === "home" && (
-                            remindersOpen ? (
-                              <RemindersPanel
-                                reminders={reminders}
-                                onClose={() => setRemindersOpen(false)}
-                                onTaskCompleted={handleTaskCompleted}
-                              />
-                            ) : (
-                              <HomeSlide
-                                agenda={agenda}
-                                activity={activity}
-                                audio={audio}
-                                media={media}
-                                preferences={preferences}
-                                audioLevels={audioLevels}
-                                audioPeak={audioPeak}
-                                liveAudioActive={liveAudioActive}
-                                look={look}
-                                reaction={reaction}
-                                expressionOverride={demoExpression}
-                                disableBlink={Boolean(demoExpression)}
-                                bounceKey={bounceKey}
-                                reminderArmedCount={reminders.armedCount}
-                                reminderDueCount={reminders.dueCount}
-                                onOpenReminders={() => setRemindersOpen(true)}
-                                onLaunchAi={() => void handleAiLaunch()}
-                                onJumpToAntigravity={() => goToSlide("antigravity")}
-                                onJumpToMusic={() => goToSlide("music")}
-                                onJumpToCalendar={() => goToSlide("calendar")}
-                                onJumpToVolume={() => goToSlide("volume")}
-                              />
-                            )
+                            <HomeSlide
+                              agenda={agenda}
+                              activity={activity}
+                              audio={audio}
+                              media={media}
+                              preferences={preferences}
+                              audioLevels={audioLevels}
+                              audioPeak={audioPeak}
+                              liveAudioActive={liveAudioActive}
+                              look={look}
+                              reaction={reaction}
+                              expressionOverride={demoExpression}
+                              disableBlink={Boolean(demoExpression)}
+                              bounceKey={bounceKey}
+                              onLaunchAi={() => void handleAiLaunch()}
+                              onJumpToAntigravity={() => goToSlide("antigravity")}
+                              onJumpToMusic={() => goToSlide("music")}
+                              onJumpToCalendar={() => goToSlide("calendar")}
+                              onJumpToVolume={() => goToSlide("volume")}
+                            />
                           )}
                           {activeSlide === "antigravity" && (
                             <AntigravitySlide
@@ -3477,6 +3493,7 @@ export function Island() {
                             <CalendarSlide
                               agenda={agenda}
                               loading={calendarLoading}
+                              reminders={reminders}
                               onSignIn={handleSignIn}
                               onCancelSignIn={handleCancelSignIn}
                               onDisconnect={handleDisconnect}

@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
+  Bell,
+  BellOff,
   Calendar as CalendarIcon,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
@@ -14,11 +17,18 @@ import {
   Video,
 } from "lucide-react";
 import { AnimatePresence, motion } from "framer-motion";
+import {
+  formatIntervalShort,
+  type TaskRemindersController,
+} from "../lib/useReminders";
 import type { CalendarAgenda } from "../types";
+
+const REMINDER_PRESETS = [15, 30, 60, 120, 180] as const;
 
 interface CalendarSlideProps {
   agenda: CalendarAgenda;
   loading: boolean;
+  reminders: TaskRemindersController;
   onSignIn: (clientId: string, clientSecret: string) => void;
   onCancelSignIn: () => void;
   onDisconnect: () => void;
@@ -101,6 +111,7 @@ function meetingChipLabel(url: string): string {
 export function CalendarSlide({
   agenda,
   loading,
+  reminders,
   onSignIn,
   onCancelSignIn,
   onDisconnect,
@@ -116,6 +127,8 @@ export function CalendarSlide({
   const [clientSecret, setClientSecret] = useState(agenda.savedClientSecret ?? "");
   const [selectedDate, setSelectedDate] = useState(agenda.todayDate);
   const [draft, setDraft] = useState("");
+  const [intervalMenuOpen, setIntervalMenuOpen] = useState(false);
+  const [customMinDraft, setCustomMinDraft] = useState("");
   const prefilledClientIdRef = useRef(Boolean(agenda.savedClientId));
   const prefilledClientSecretRef = useRef(Boolean(agenda.savedClientSecret));
 
@@ -558,7 +571,17 @@ export function CalendarSlide({
         <div className="my-1 w-[1px] shrink-0 bg-white/10" />
 
         {/* RIGHT COLUMN (~48%): TASKS */}
-        <div className="flex min-h-0 w-[48%] flex-col">
+        <div className="relative flex min-h-0 w-[48%] flex-col">
+          {intervalMenuOpen && (
+            <div
+              className="fixed inset-0 z-20"
+              onClick={() => {
+                setIntervalMenuOpen(false);
+                setCustomMinDraft("");
+              }}
+            />
+          )}
+
           <div className="mb-1.5 flex shrink-0 items-center justify-between px-1">
             <span className="text-[11px] font-semibold tracking-[0.03em] text-white/78 uppercase drop-shadow-[0_1px_2px_rgba(0,0,0,0.3)]">
               Tasks <span className="tabular-nums font-medium text-white/46">· {openTaskCount} open</span>
@@ -576,6 +599,129 @@ export function CalendarSlide({
               <LogOut className="h-2.5 w-2.5" />
               <span>Sign out</span>
             </motion.button>
+          </div>
+
+          {/* One clean "Remind me" pill toggle + inline interval picker when ON */}
+          <div
+            className="relative z-30 mb-1.5 flex shrink-0 items-center gap-1.5"
+            data-no-swipe="true"
+          >
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.96 }}
+              transition={SPRING_PRESS}
+              onClick={() => {
+                const next = !reminders.prefs.enabled;
+                if (!next) setIntervalMenuOpen(false);
+                reminders.setEnabled(next);
+              }}
+              aria-pressed={reminders.prefs.enabled}
+              className={`inline-flex h-[24px] cursor-pointer items-center gap-1 rounded-full border px-2.5 text-[10.5px] font-semibold transition-colors ${
+                reminders.prefs.enabled
+                  ? "border-amber-300/32 bg-amber-300/[0.18] text-amber-100 shadow-[0_0_10px_rgba(251,191,36,0.12)]"
+                  : "border-white/[0.12] bg-white/[0.06] text-white/68 hover:bg-white/[0.12] hover:text-white/92"
+              }`}
+            >
+              <Bell className={`h-2.5 w-2.5 ${reminders.prefs.enabled ? "text-amber-200" : "opacity-70"}`} />
+              Remind me
+            </motion.button>
+
+            <AnimatePresence initial={false}>
+              {reminders.prefs.enabled && (
+                <motion.div
+                  key="tasks-interval-picker"
+                  initial={{ opacity: 0, x: -4, scale: 0.96 }}
+                  animate={{ opacity: 1, x: 0, scale: 1 }}
+                  exit={{ opacity: 0, x: -4, scale: 0.96 }}
+                  transition={{ duration: 0.2, ease: SMOOTH_EASE }}
+                  className="relative"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomMinDraft("");
+                      setIntervalMenuOpen((v) => !v);
+                    }}
+                    className="tabular-nums inline-flex h-[24px] cursor-pointer items-center gap-0.5 rounded-full border border-white/[0.12] bg-white/[0.08] px-2.5 text-[10.5px] font-medium text-white/88 transition-colors hover:bg-white/[0.15] hover:text-white"
+                  >
+                    Every {formatIntervalShort(reminders.prefs.intervalMinutes)}
+                    <ChevronDown className="h-2.5 w-2.5 opacity-70" />
+                  </button>
+
+                  <AnimatePresence>
+                    {intervalMenuOpen && (
+                      <motion.div
+                        key="tasks-interval-popover"
+                        initial={{ opacity: 0, y: -3, scale: 0.96 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: -3, scale: 0.96 }}
+                        transition={{ duration: 0.16, ease: SMOOTH_EASE }}
+                        className="absolute left-0 top-[29px] z-40 w-[152px] rounded-xl bg-[#14161a]/95 p-1.5 shadow-[0_12px_28px_rgba(0,0,0,0.52)] ring-1 ring-white/14 backdrop-blur-xl"
+                      >
+                        <div className="grid grid-cols-3 gap-1">
+                          {REMINDER_PRESETS.map((mins) => {
+                            const selected = reminders.prefs.intervalMinutes === mins;
+                            return (
+                              <button
+                                key={mins}
+                                type="button"
+                                onClick={() => {
+                                  reminders.setIntervalMinutes(mins);
+                                  setIntervalMenuOpen(false);
+                                }}
+                                className={`tabular-nums cursor-pointer rounded-lg py-1 text-[10px] font-semibold transition-colors ${
+                                  selected
+                                    ? "bg-white text-[#0c0d10]"
+                                    : "bg-white/[0.06] text-white/80 hover:bg-white/[0.14] hover:text-white"
+                                }`}
+                              >
+                                {formatIntervalShort(mins)}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="mt-1.5 flex items-center gap-1">
+                          <input
+                            type="number"
+                            min={1}
+                            max={1440}
+                            value={customMinDraft}
+                            onChange={(e) => setCustomMinDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                const parsed = Number.parseInt(customMinDraft, 10);
+                                if (Number.isFinite(parsed) && parsed >= 1) {
+                                  reminders.setIntervalMinutes(parsed);
+                                  setCustomMinDraft("");
+                                  setIntervalMenuOpen(false);
+                                }
+                              }
+                            }}
+                            placeholder="Min"
+                            className="tabular-nums h-[22px] w-full rounded-lg bg-white/[0.08] px-2 text-[10px] text-white placeholder:text-white/38 outline-none focus:bg-white/[0.14]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const parsed = Number.parseInt(customMinDraft, 10);
+                              if (Number.isFinite(parsed) && parsed >= 1) {
+                                reminders.setIntervalMinutes(parsed);
+                                setCustomMinDraft("");
+                                setIntervalMenuOpen(false);
+                              }
+                            }}
+                            className="h-[22px] shrink-0 cursor-pointer rounded-lg bg-white/[0.16] px-2 text-[9.5px] font-semibold text-white hover:bg-white/[0.24]"
+                          >
+                            Set
+                          </button>
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
 
           {/* Pinned quick-add input always accessible without scrolling */}
@@ -682,6 +828,31 @@ export function CalendarSlide({
                       >
                         {task.title}
                       </span>
+
+                      {!task.completed && reminders.prefs.enabled && (() => {
+                        const muted = reminders.isTaskMuted(task.id);
+                        return (
+                          <motion.button
+                            type="button"
+                            whileTap={{ scale: 0.9 }}
+                            transition={SPRING_PRESS}
+                            onClick={() => reminders.toggleTaskMute(task.id)}
+                            title={muted ? "Unmute task reminder" : "Mute task reminder"}
+                            aria-label={muted ? `Unmute reminder for ${task.title}` : `Mute reminder for ${task.title}`}
+                            className={`mt-0.5 flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors ${
+                              muted
+                                ? "text-white/36 hover:bg-white/[0.10] hover:text-amber-200"
+                                : "text-white/0 hover:bg-white/[0.10] hover:text-amber-200 group-hover:text-amber-200/72"
+                            }`}
+                          >
+                            {muted ? (
+                              <BellOff className="h-3 w-3" />
+                            ) : (
+                              <Bell className="h-3 w-3" />
+                            )}
+                          </motion.button>
+                        );
+                      })()}
 
                       <motion.button
                         type="button"

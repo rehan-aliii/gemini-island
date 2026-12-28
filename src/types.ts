@@ -504,12 +504,9 @@ export interface PhoneTransferStatusPayload {
   message: string;
 }
 
-export interface ReminderTask {
-  id: string;
-  title: string;
-  completed: boolean;
-  remindEnabled: boolean;
+export interface TaskReminderPrefs {
+  enabled: boolean;
   intervalMinutes: number;
+  mutedTaskIds: string[];
   nextRemindAt: number | null;
-  createdAt: number;
 }
