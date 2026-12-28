@@ -22,6 +22,8 @@ import { formatLocationLabel, locationsMatch } from "../lib/weather";
 import {
   ISLAND_GEOMETRY,
   normalizePositionPreset,
+  type AiProviderId,
+  type AppPreferences,
   type AudioSnapshot,
   type IslandTheme,
   type PositionPreset,
@@ -36,15 +38,25 @@ interface OnboardingWizardProps {
   backdropUrl: string | null;
   offsets: WindowOffsets;
   audio: AudioSnapshot;
+  preferences: AppPreferences;
   weatherConfig: WeatherConfig | null;
   demoMode: boolean;
   initialStep?: number;
   onChangePlacement: (preset: PositionPreset) => void;
+  onChangePreferences: (next: Partial<AppPreferences>) => void;
   onSelectWeatherLocation: (loc: WeatherLocation) => void;
   onToggleWeatherUnit: (unit: WeatherUnit) => void;
   onFinish: () => void;
   onSkip: () => void;
 }
+
+const ONBOARDING_AI_CHOICES: Array<{ id: AiProviderId; label: string }> = [
+  { id: "gemini", label: "Gemini" },
+  { id: "chatgpt", label: "ChatGPT" },
+  { id: "claude", label: "Claude" },
+  { id: "perplexity", label: "Perplexity" },
+  { id: "custom", label: "Other" },
+];
 
 const SMOOTH_EASE = [0.22, 1, 0.36, 1] as const;
 
@@ -179,10 +191,12 @@ export function OnboardingWizard({
   backdropUrl,
   offsets,
   audio,
+  preferences,
   weatherConfig,
   demoMode,
   initialStep = 0,
   onChangePlacement,
+  onChangePreferences,
   onSelectWeatherLocation,
   onToggleWeatherUnit,
   onFinish,
@@ -765,13 +779,13 @@ export function OnboardingWizard({
                   animate={launching ? { scale: 1.08, y: -2 } : { scale: 1, y: 0 }}
                   transition={{ duration: 0.3, ease: SMOOTH_EASE }}
                   style={{
-                    width: 44,
-                    height: 44,
+                    width: 38,
+                    height: 38,
                     backgroundColor: "#050507",
                     boxShadow:
                       "inset 0 1px 0 rgba(255,255,255,0.16), 0 0 0 1px rgba(255,255,255,0.16), 0 8px 20px rgba(0,0,0,0.38)",
                   }}
-                  className="mb-2.5 flex items-center justify-center rounded-full"
+                  className="mb-2 flex items-center justify-center rounded-full"
                 >
                   <CompanionEyes
                     variant="face"
@@ -783,12 +797,65 @@ export function OnboardingWizard({
                   />
                 </motion.div>
 
-                <h2 className="text-[21px] font-semibold tracking-[-0.025em] text-white/96">
+                <h2 className="text-[20px] font-semibold tracking-[-0.025em] text-white/96">
                   Make it yours
                 </h2>
 
+                {/* Choose Your AI pill selector */}
+                <div className="mt-2.5 w-full max-w-[492px] rounded-2xl bg-black/22 px-3 py-2.5 ring-1 ring-white/[0.11]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium text-white/78">
+                      <Sparkles className="h-3.5 w-3.5 shrink-0 text-white/62" />
+                      <span>Choose Your AI</span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {ONBOARDING_AI_CHOICES.map((choice) => {
+                        const selected =
+                          preferences.aiProvider === choice.id ||
+                          (choice.id === "custom" && preferences.aiProvider === "grok");
+                        return (
+                          <button
+                            key={choice.id}
+                            type="button"
+                            onClick={() => onChangePreferences({ aiProvider: choice.id })}
+                            className={`cursor-pointer rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold transition-colors ${
+                              selected
+                                ? "bg-white text-[#0c0d12]"
+                                : "bg-white/[0.07] text-white/68 hover:bg-white/[0.14] hover:text-white"
+                            }`}
+                          >
+                            {choice.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  {preferences.aiProvider === "custom" && (
+                    <div className="mt-2 grid grid-cols-[0.85fr_1.35fr] gap-1.5">
+                      <input
+                        type="text"
+                        value={preferences.customAiName}
+                        onChange={(e) =>
+                          onChangePreferences({ customAiName: e.target.value })
+                        }
+                        placeholder="AI Name (e.g. DeepSeek)"
+                        className="rounded-lg bg-white/[0.07] px-2.5 py-1 text-[10.5px] text-white placeholder:text-white/38 outline-none ring-1 ring-white/[0.10] focus:bg-white/[0.11]"
+                      />
+                      <input
+                        type="text"
+                        value={preferences.customAiUrl}
+                        onChange={(e) =>
+                          onChangePreferences({ customAiUrl: e.target.value })
+                        }
+                        placeholder="https://… (optional {q})"
+                        className="rounded-lg bg-white/[0.07] px-2.5 py-1 text-[10.5px] text-white placeholder:text-white/38 outline-none ring-1 ring-white/[0.10] focus:bg-white/[0.11]"
+                      />
+                    </div>
+                  )}
+                </div>
+
                 {/* Weather Location Picker + °F / °C Toggle */}
-                <div className="mt-3 w-full max-w-[492px] rounded-2xl bg-black/22 p-3 ring-1 ring-white/[0.11]">
+                <div className="mt-2 w-full max-w-[492px] rounded-2xl bg-black/22 px-3 py-2.5 ring-1 ring-white/[0.11]">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] font-medium text-white/78">
                       <MapPin className="h-3.5 w-3.5 shrink-0 text-white/62" />
@@ -925,7 +992,7 @@ export function OnboardingWizard({
                   transition={{ duration: 0.2, ease: SMOOTH_EASE }}
                   onClick={handleLaunchClick}
                   disabled={launching}
-                  className="mt-4 flex cursor-pointer items-center gap-2 rounded-full bg-white px-6 py-2.5 text-[13px] font-semibold text-[#0c0d12] shadow-[0_8px_22px_rgba(255,255,255,0.16)] transition-opacity hover:opacity-92 disabled:opacity-80"
+                  className="mt-3 flex cursor-pointer items-center gap-2 rounded-full bg-white px-6 py-2 text-[12.5px] font-semibold text-[#0c0d12] shadow-[0_8px_22px_rgba(255,255,255,0.16)] transition-opacity hover:opacity-92 disabled:opacity-80"
                 >
                   <span>Launch Gemini Island</span>
                 </motion.button>

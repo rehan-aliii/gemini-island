@@ -1,5 +1,7 @@
 import { Minus, Move, Plus, RotateCcw, Sparkles } from "lucide-react";
 import { motion } from "framer-motion";
+import { AI_PROVIDER_OPTIONS } from "./AiProviderIcon";
+import { WORKSPACE_TOOL_OPTIONS } from "./WorkspaceToolMeta";
 import {
   ISLAND_GEOMETRY,
   normalizePositionPreset,
@@ -48,21 +50,21 @@ const SCREEN_SPOTS: SpotMeta[] = [
     label: "Top Left",
     hint: "Expands down · right",
     className: "left-2 top-2",
-    pillClass: "h-2.5 w-7",
+    pillClass: "h-2.5 w-6",
   },
   {
     id: "top-middle",
     label: "Top Middle",
     hint: "Centered · expands down",
     className: "left-1/2 top-2 -translate-x-1/2",
-    pillClass: "h-2.5 w-8",
+    pillClass: "h-2.5 w-7",
   },
   {
     id: "top-right",
     label: "Top Right",
     hint: "Expands down · left",
     className: "right-2 top-2",
-    pillClass: "h-2.5 w-7",
+    pillClass: "h-2.5 w-6",
   },
   {
     id: "left-side",
@@ -83,14 +85,14 @@ const SCREEN_SPOTS: SpotMeta[] = [
     label: "Bottom Left",
     hint: "Taskbar · expands up",
     className: "bottom-[5px] left-2",
-    pillClass: "h-2.5 w-7",
+    pillClass: "h-2.5 w-6",
   },
   {
     id: "bottom-right",
     label: "Bottom Right",
     hint: "Taskbar · expands up",
     className: "bottom-[5px] right-2",
-    pillClass: "h-2.5 w-7",
+    pillClass: "h-2.5 w-6",
   },
 ];
 
@@ -130,20 +132,20 @@ export function PositionEditor({
 
   return (
     <div
-      className="flex h-full flex-col justify-between gap-2 px-5 pb-3 pt-1"
+      className="flex h-full flex-col justify-between gap-2 px-4 pb-2.5 pt-0.5"
       data-no-swipe="true"
     >
       {/* Header */}
-      <div className="flex items-center justify-between rounded-2xl bg-black/22 px-3.5 py-1.5 ring-1 ring-white/10">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-7 w-7 items-center justify-center rounded-xl bg-white/12 text-white/90">
+      <div className="flex shrink-0 items-center justify-between rounded-2xl bg-black/22 px-3 py-1 ring-1 ring-white/10">
+        <div className="flex items-center gap-2">
+          <div className="flex h-6.5 w-6.5 items-center justify-center rounded-xl bg-white/12 text-white/90">
             <Move className="h-3.5 w-3.5" />
           </div>
           <div>
-            <h3 className="text-[12.5px] font-semibold tracking-[-0.02em] text-white/96">
-              Position &amp; Preferences
+            <h3 className="text-[12px] font-semibold tracking-[-0.02em] text-white/96">
+              Settings &amp; Position
             </h3>
-            <p className="text-[10px] text-white/50">
+            <p className="text-[9.5px] text-white/50">
               {displayInfo
                 ? `${activeSpot.label} · Taskbar ${taskbarH}px · ${dpiPct}% DPI`
                 : `${activeSpot.label} · ${activeSpot.hint}`}
@@ -156,7 +158,7 @@ export function PositionEditor({
             whileTap={{ scale: 0.97 }}
             transition={{ type: "spring", stiffness: 280, damping: 26 }}
             onClick={onReset}
-            className="flex cursor-pointer items-center gap-1 rounded-xl bg-white/[0.08] px-2.5 py-1 text-[10.5px] font-medium text-white/78 hover:bg-white/[0.15] hover:text-white"
+            className="flex cursor-pointer items-center gap-1 rounded-xl bg-white/[0.08] px-2.5 py-1 text-[10px] font-medium text-white/78 hover:bg-white/[0.15] hover:text-white"
           >
             <RotateCcw className="h-3 w-3" />
             Reset
@@ -166,45 +168,41 @@ export function PositionEditor({
             whileTap={{ scale: 0.97 }}
             transition={{ type: "spring", stiffness: 280, damping: 26 }}
             onClick={onDone}
-            className="cursor-pointer rounded-xl bg-white px-3.5 py-1 text-[10.5px] font-semibold text-[#0c0d12] hover:opacity-92"
+            className="cursor-pointer rounded-xl bg-white px-3 py-1 text-[10px] font-semibold text-[#0c0d12] hover:opacity-92"
           >
             Done
           </motion.button>
         </div>
       </div>
 
-      {/* Main Content: Mini-Monitor Picker + Edge Sliders & Preferences */}
-      <div className="grid min-h-0 flex-1 grid-cols-[1.06fr_1fr] gap-2.5">
-        {/* Visual Screen Position Mini-Monitor */}
-        <div className="flex flex-col justify-between gap-1.5 rounded-2xl bg-black/22 px-3 py-2.5 ring-1 ring-white/10">
+      {/* Main Content: Mini-Monitor Picker (Left) + Scrollable Customization Stack (Right) */}
+      <div className="grid min-h-0 flex-1 grid-cols-[0.88fr_1.12fr] gap-2">
+        {/* Left: Visual Screen Position Mini-Monitor */}
+        <div className="flex min-h-0 flex-col justify-between gap-1.5 rounded-2xl bg-black/22 px-2.5 py-2 ring-1 ring-white/10">
           <div className="flex items-center justify-between">
-            <span className="text-[10.5px] font-medium text-white/68">
+            <span className="text-[10px] font-medium text-white/68">
               Screen Position
             </span>
-            <span className="text-[9.5px] font-medium text-white/46">
-              {activeSpot.hint}
+            <span className="text-[9px] font-medium text-white/44">
+              {activeSpot.label}
             </span>
           </div>
 
           <div className="flex flex-1 flex-col items-center justify-center gap-1">
-            <div className="relative h-[102px] w-full overflow-hidden rounded-xl bg-gradient-to-br from-white/[0.09] via-white/[0.03] to-black/40 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] ring-1 ring-white/16">
-              {/* Faint bottom taskbar strip representing Shell_TrayWnd */}
+            <div className="relative h-[96px] w-full overflow-hidden rounded-xl bg-gradient-to-br from-white/[0.09] via-white/[0.03] to-black/40 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] ring-1 ring-white/16">
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-[19px] border-t border-white/[0.09] bg-white/[0.07]"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-[17px] border-t border-white/[0.09] bg-white/[0.07]"
               />
-
-              {/* Subtle center readout */}
               <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center pb-2">
-                <span className="text-[10.5px] font-semibold tracking-[-0.01em] text-white/82">
+                <span className="text-[10px] font-semibold tracking-[-0.01em] text-white/82">
                   {activeSpot.label}
                 </span>
-                <span className="text-[8.5px] text-white/42">
-                  Click any spot to move
+                <span className="text-[8px] text-white/42">
+                  {activeSpot.hint}
                 </span>
               </div>
 
-              {/* 7 Clickable Capsule Anchors */}
               {SCREEN_SPOTS.map((spot) => {
                 const selected = spot.id === preset;
                 return (
@@ -235,13 +233,12 @@ export function PositionEditor({
                 );
               })}
             </div>
-            {/* Subtle monitor stand */}
             <div
               aria-hidden="true"
               className="flex flex-col items-center opacity-45"
             >
-              <div className="h-[4px] w-7 rounded-b-sm bg-white/25" />
-              <div className="h-[2px] w-14 rounded-full bg-white/22" />
+              <div className="h-[3px] w-6 rounded-b-sm bg-white/25" />
+              <div className="h-[2px] w-12 rounded-full bg-white/22" />
             </div>
           </div>
 
@@ -249,7 +246,7 @@ export function PositionEditor({
             <button
               type="button"
               onClick={onReplayOnboarding}
-              className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-white/[0.07] py-1 text-[10px] font-medium text-white/76 ring-1 ring-white/[0.09] transition-colors hover:bg-white/[0.13] hover:text-white"
+              className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-white/[0.07] py-1 text-[9.5px] font-medium text-white/76 ring-1 ring-white/[0.09] transition-colors hover:bg-white/[0.13] hover:text-white"
             >
               <Sparkles className="h-3 w-3 text-white/65" />
               Replay Welcome Tour
@@ -257,18 +254,157 @@ export function PositionEditor({
           )}
         </div>
 
-        {/* Right Column: Fine-Tune Margins + Browser & Tab Preferences */}
-        <div className="flex flex-col justify-between gap-2">
-          {/* Fine-tune offsets */}
-          <div className="flex flex-1 flex-col justify-center gap-2.5 rounded-2xl bg-black/22 px-3 py-2 ring-1 ring-white/10">
-            {/* Horizontal edge offset */}
+        {/* Right: AI Assistant, Coding/Agent Tab, Browser & Edge Offsets */}
+        <div
+          data-scrollable="true"
+          className="island-scroll flex min-h-0 flex-col gap-1.5 overflow-y-auto pr-0.5"
+        >
+          {/* AI Assistant Selector */}
+          <div className="rounded-2xl bg-black/22 px-2.5 py-1.5 ring-1 ring-white/10">
+            <div className="mb-1 flex items-center justify-between">
+              <span className="text-[10px] font-semibold text-white/82">
+                AI Assistant
+              </span>
+              <span className="text-[8.5px] text-white/40">Zero APIs</span>
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {AI_PROVIDER_OPTIONS.map((opt) => {
+                const active = preferences.aiProvider === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onChangePreferences({ aiProvider: opt.id })}
+                    className={`cursor-pointer truncate rounded-lg px-1.5 py-[3px] text-[9.5px] font-medium transition-colors ${
+                      active
+                        ? "bg-white text-[#0c0d12] font-semibold"
+                        : "bg-white/[0.07] text-white/72 hover:bg-white/[0.14] hover:text-white"
+                    }`}
+                  >
+                    {opt.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+            {preferences.aiProvider === "custom" && (
+              <div className="mt-1.5 flex flex-col gap-1">
+                <input
+                  type="text"
+                  value={preferences.customAiName}
+                  onChange={(e) =>
+                    onChangePreferences({ customAiName: e.target.value })
+                  }
+                  placeholder="Name (e.g. DeepSeek, Copilot)"
+                  className="h-[22px] w-full rounded-lg bg-white/[0.08] px-2 text-[9.5px] text-white placeholder:text-white/36 outline-none focus:bg-white/[0.13]"
+                />
+                <input
+                  type="text"
+                  value={preferences.customAiUrl}
+                  onChange={(e) =>
+                    onChangePreferences({ customAiUrl: e.target.value })
+                  }
+                  placeholder="https://… (optional {q} placeholder)"
+                  className="h-[22px] w-full rounded-lg bg-white/[0.08] px-2 text-[9.5px] text-white placeholder:text-white/36 outline-none focus:bg-white/[0.13]"
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Coding / Agent Tab Selector */}
+          <div className="rounded-2xl bg-black/22 px-2.5 py-1.5 ring-1 ring-white/10">
+            <div className="mb-1 flex items-center justify-between">
+              <span className="text-[10px] font-semibold text-white/82">
+                Coding / Agent Tab
+              </span>
+              <span className="text-[8.5px] text-white/40">
+                {preferences.workspaceTool === "hidden" ? "Tab off" : "Zero APIs"}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {WORKSPACE_TOOL_OPTIONS.map((opt) => {
+                const active = preferences.workspaceTool === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() =>
+                      onChangePreferences({
+                        workspaceTool: opt.id,
+                        showAntigravityTab: opt.id !== "hidden",
+                      })
+                    }
+                    className={`cursor-pointer rounded-lg px-2 py-[3px] text-[9.5px] font-medium transition-colors ${
+                      active
+                        ? opt.id === "hidden"
+                          ? "bg-rose-400/90 text-[#19080c] font-semibold"
+                          : "bg-white text-[#0c0d12] font-semibold"
+                        : "bg-white/[0.07] text-white/72 hover:bg-white/[0.14] hover:text-white"
+                    }`}
+                  >
+                    {opt.id === "hidden" ? "Hide Tab" : opt.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+            {preferences.workspaceTool === "custom" && (
+              <div className="mt-1.5 flex flex-col gap-1">
+                <input
+                  type="text"
+                  value={preferences.customToolName}
+                  onChange={(e) =>
+                    onChangePreferences({ customToolName: e.target.value })
+                  }
+                  placeholder="App name (e.g. Zed, WebStorm)"
+                  className="h-[22px] w-full rounded-lg bg-white/[0.08] px-2 text-[9.5px] text-white placeholder:text-white/36 outline-none focus:bg-white/[0.13]"
+                />
+                <input
+                  type="text"
+                  value={preferences.customToolTarget}
+                  onChange={(e) =>
+                    onChangePreferences({ customToolTarget: e.target.value })
+                  }
+                  placeholder="C:\path\to\app.exe or https://…"
+                  className="h-[22px] w-full rounded-lg bg-white/[0.08] px-2 text-[9.5px] text-white placeholder:text-white/36 outline-none focus:bg-white/[0.13]"
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Browser selector */}
+          <label className="flex items-center justify-between gap-2 rounded-2xl bg-black/22 px-2.5 py-1.5 ring-1 ring-white/10">
+            <span className="text-[10px] font-medium text-white/68">
+              Browser (AI &amp; Gmail)
+            </span>
+            <select
+              value={preferences.preferredBrowser}
+              onChange={(e) =>
+                onChangePreferences({
+                  preferredBrowser: e.target.value as PreferredBrowser,
+                })
+              }
+              className="cursor-pointer rounded-lg bg-white/[0.10] px-2 py-0.5 text-[10px] font-medium text-white outline-none hover:bg-white/[0.16] [color-scheme:dark]"
+            >
+              {BROWSER_OPTIONS.map((opt) => (
+                <option
+                  key={opt.value}
+                  value={opt.value}
+                  className="bg-[#181a20] text-white"
+                >
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {/* Fine-tune edge offsets */}
+          <div className="flex flex-col gap-2 rounded-2xl bg-black/22 px-2.5 py-2 ring-1 ring-white/10">
             <div className="flex flex-col gap-1">
-              <div className="flex items-center justify-between text-[10.5px]">
+              <div className="flex items-center justify-between text-[10px]">
                 <span className="font-medium text-white/70">
                   {isCenterH ? "Horizontal" : horizLabel}
                 </span>
                 {isCenterH ? (
-                  <span className="text-[10px] font-medium text-white/45">
+                  <span className="text-[9.5px] font-medium text-white/45">
                     Centered
                   </span>
                 ) : (
@@ -284,7 +420,7 @@ export function PositionEditor({
                         )
                       }
                       aria-label="Decrease horizontal margin"
-                      className="flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-md bg-white/[0.10] text-white/80 hover:bg-white/[0.18]"
+                      className="flex h-4 w-4 cursor-pointer items-center justify-center rounded-md bg-white/[0.10] text-white/80 hover:bg-white/[0.18]"
                     >
                       <Minus className="h-2.5 w-2.5" />
                     </button>
@@ -302,7 +438,7 @@ export function PositionEditor({
                         )
                       }
                       aria-label="Increase horizontal margin"
-                      className="flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-md bg-white/[0.10] text-white/80 hover:bg-white/[0.18]"
+                      className="flex h-4 w-4 cursor-pointer items-center justify-center rounded-md bg-white/[0.10] text-white/80 hover:bg-white/[0.18]"
                     >
                       <Plus className="h-2.5 w-2.5" />
                     </button>
@@ -329,14 +465,13 @@ export function PositionEditor({
               />
             </div>
 
-            {/* Vertical edge offset */}
             <div className="flex flex-col gap-1">
-              <div className="flex items-center justify-between text-[10.5px]">
+              <div className="flex items-center justify-between text-[10px]">
                 <span className="font-medium text-white/70">
                   {isTop ? "Top edge" : isBottom ? "Taskbar offset" : "Vertical"}
                 </span>
                 {isSide ? (
-                  <span className="text-[10px] font-medium text-white/45">
+                  <span className="text-[9.5px] font-medium text-white/45">
                     Centered
                   </span>
                 ) : isTop ? (
@@ -352,7 +487,7 @@ export function PositionEditor({
                         )
                       }
                       aria-label="Decrease top margin"
-                      className="flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-md bg-white/[0.10] text-white/80 hover:bg-white/[0.18]"
+                      className="flex h-4 w-4 cursor-pointer items-center justify-center rounded-md bg-white/[0.10] text-white/80 hover:bg-white/[0.18]"
                     >
                       <Minus className="h-2.5 w-2.5" />
                     </button>
@@ -370,7 +505,7 @@ export function PositionEditor({
                         )
                       }
                       aria-label="Increase top margin"
-                      className="flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-md bg-white/[0.10] text-white/80 hover:bg-white/[0.18]"
+                      className="flex h-4 w-4 cursor-pointer items-center justify-center rounded-md bg-white/[0.10] text-white/80 hover:bg-white/[0.18]"
                     >
                       <Plus className="h-2.5 w-2.5" />
                     </button>
@@ -388,7 +523,7 @@ export function PositionEditor({
                         )
                       }
                       aria-label="Decrease bottom offset"
-                      className="flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-md bg-white/[0.10] text-white/80 hover:bg-white/[0.18]"
+                      className="flex h-4 w-4 cursor-pointer items-center justify-center rounded-md bg-white/[0.10] text-white/80 hover:bg-white/[0.18]"
                     >
                       <Minus className="h-2.5 w-2.5" />
                     </button>
@@ -406,7 +541,7 @@ export function PositionEditor({
                         )
                       }
                       aria-label="Increase bottom offset"
-                      className="flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-md bg-white/[0.10] text-white/80 hover:bg-white/[0.18]"
+                      className="flex h-4 w-4 cursor-pointer items-center justify-center rounded-md bg-white/[0.10] text-white/80 hover:bg-white/[0.18]"
                     >
                       <Plus className="h-2.5 w-2.5" />
                     </button>
@@ -452,59 +587,6 @@ export function PositionEditor({
                 />
               )}
             </div>
-          </div>
-
-          {/* Browser & Optional Tab Preferences */}
-          <div className="flex flex-col gap-1.5">
-            <label className="flex items-center justify-between gap-2 rounded-2xl bg-black/22 px-3 py-1.5 ring-1 ring-white/10">
-              <span className="text-[10.5px] font-medium text-white/68">
-                Gmail browser
-              </span>
-              <select
-                value={preferences.preferredBrowser}
-                onChange={(e) =>
-                  onChangePreferences({
-                    preferredBrowser: e.target.value as PreferredBrowser,
-                  })
-                }
-                className="cursor-pointer rounded-lg bg-white/[0.10] px-2 py-0.5 text-[10.5px] font-medium text-white outline-none hover:bg-white/[0.16] [color-scheme:dark]"
-              >
-                {BROWSER_OPTIONS.map((opt) => (
-                  <option
-                    key={opt.value}
-                    value={opt.value}
-                    className="bg-[#181a20] text-white"
-                  >
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <button
-              type="button"
-              onClick={() =>
-                onChangePreferences({
-                  showAntigravityTab: !preferences.showAntigravityTab,
-                })
-              }
-              className="flex cursor-pointer items-center justify-between gap-2 rounded-2xl bg-black/22 px-3 py-1.5 text-left ring-1 ring-white/10 transition-colors hover:bg-black/30"
-            >
-              <span className="text-[10.5px] font-medium text-white/68">
-                Antigravity tab
-              </span>
-              <span
-                className={`relative flex h-4.5 w-8 items-center rounded-full p-0.5 transition-colors ${
-                  preferences.showAntigravityTab ? "bg-emerald-400/80" : "bg-white/18"
-                }`}
-              >
-                <span
-                  className={`h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
-                    preferences.showAntigravityTab ? "translate-x-3.5" : "translate-x-0"
-                  }`}
-                />
-              </span>
-            </button>
           </div>
         </div>
       </div>

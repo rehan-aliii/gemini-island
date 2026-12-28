@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
-import { Headphones, Plus, Sparkles } from "lucide-react";
+import { Headphones, Plus } from "lucide-react";
+import { AiProviderIcon, getAiOpenLabel } from "./AiProviderIcon";
+import { getWorkspaceToolIcon, getWorkspaceToolLabel } from "./WorkspaceToolMeta";
 import { AudioVisualizer } from "./AudioVisualizer";
 import { CompanionEyes, useOrbBounce, type CompanionReaction, type EyeExpression } from "./CompanionFace";
 import { MiniBatteryIcon } from "./MiniBatteryIcon";
@@ -8,6 +10,7 @@ import { formatClock12hParts } from "../lib/time";
 import type {
   AccentKind,
   ActivityState,
+  AppPreferences,
   AudioSnapshot,
   CalendarAgenda,
   MediaTrack,
@@ -18,6 +21,7 @@ interface HomeSlideProps {
   activity: ActivityState;
   audio: AudioSnapshot;
   media: MediaTrack;
+  preferences: AppPreferences;
   audioLevels: readonly number[];
   audioPeak: number;
   liveAudioActive: boolean;
@@ -26,7 +30,7 @@ interface HomeSlideProps {
   expressionOverride?: EyeExpression;
   disableBlink?: boolean;
   bounceKey?: number;
-  onLaunchGemini: () => void;
+  onLaunchAi: () => void;
   onJumpToAntigravity: () => void;
   onJumpToMusic: () => void;
   onJumpToCalendar: () => void;
@@ -52,6 +56,7 @@ export function HomeSlide({
   activity,
   audio,
   media,
+  preferences,
   audioLevels,
   audioPeak,
   liveAudioActive,
@@ -60,12 +65,16 @@ export function HomeSlide({
   expressionOverride,
   disableBlink = false,
   bounceKey,
-  onLaunchGemini,
+  onLaunchAi,
   onJumpToAntigravity,
   onJumpToMusic,
   onJumpToCalendar,
   onJumpToVolume,
 }: HomeSlideProps) {
+  const aiOpenLabel = getAiOpenLabel(preferences);
+  const toolHidden = preferences.workspaceTool === "hidden";
+  const toolLabel = getWorkspaceToolLabel(preferences);
+  const ToolIcon = getWorkspaceToolIcon(preferences.workspaceTool);
   const [now, setNow] = useState(() => new Date());
   const [orbHovered, setOrbHovered] = useState(false);
   const orbControls = useOrbBounce(bounceKey, true);
@@ -145,7 +154,7 @@ export function HomeSlide({
       <div className="flex shrink-0 items-center justify-center">
         <motion.button
           type="button"
-          onClick={onLaunchGemini}
+          onClick={onLaunchAi}
           onMouseEnter={() => setOrbHovered(true)}
           onMouseLeave={() => setOrbHovered(false)}
           whileHover={{ scale: 1.025 }}
@@ -153,8 +162,8 @@ export function HomeSlide({
           animate={orbControls}
           transition={{ type: "spring", stiffness: 220, damping: 18, mass: 0.9 }}
           data-no-swipe="true"
-          aria-label="Open Windows Gemini App"
-          title="Open Gemini App"
+          aria-label={aiOpenLabel}
+          title={aiOpenLabel}
           style={{
             width: 116,
             height: 116,
@@ -213,28 +222,32 @@ export function HomeSlide({
           </div>
         </button>
 
-        {/* Live Antigravity status link */}
-        <button
-          type="button"
-          onClick={onJumpToAntigravity}
-          data-no-swipe="true"
-          className="mt-3.5 flex cursor-pointer items-center gap-2 text-left text-[12px] font-medium transition-colors hover:text-white"
-        >
-          <Sparkles
-            className={`h-3.5 w-3.5 shrink-0 ${
-              isAntigravityActive ? "text-sky-300/90" : "text-white/55"
-            }`}
-          />
-          <span
-            className={`tabular-nums truncate ${
-              isAntigravityActive ? "text-white/90" : "text-white/62"
-            }`}
+        {/* Live coding/agent status link (hidden when user turns off the tab) */}
+        {!toolHidden && (
+          <button
+            type="button"
+            onClick={onJumpToAntigravity}
+            data-no-swipe="true"
+            className="mt-3.5 flex cursor-pointer items-center gap-2 text-left text-[12px] font-medium transition-colors hover:text-white"
           >
-            {isAntigravityActive
-              ? `${activity.processLabel || "Antigravity"} · ${formatElapsed(activity.geminiElapsedSecs)}`
-              : "Idle"}
-          </span>
-        </button>
+            <ToolIcon
+              className={`h-3.5 w-3.5 shrink-0 ${
+                isAntigravityActive ? "text-sky-300/90" : "text-white/55"
+              }`}
+            />
+            <span
+              className={`tabular-nums truncate ${
+                isAntigravityActive ? "text-white/90" : "text-white/62"
+              }`}
+            >
+              {isAntigravityActive
+                ? `${activity.processLabel || activity.title || toolLabel} · ${formatElapsed(activity.geminiElapsedSecs)}`
+                : preferences.workspaceTool === "antigravity"
+                  ? "Idle"
+                  : toolLabel}
+            </span>
+          </button>
+        )}
 
         {/* Compact Bluetooth listening device battery row (hidden for speakers) */}
         {typeof audio.audioDeviceBattery === "number" && (
@@ -257,19 +270,20 @@ export function HomeSlide({
         )}
       </div>
 
-      {/* Subtle bottom-left quick action button matching Screenshot 2 */}
+      {/* Subtle bottom-left quick AI launcher button */}
       <motion.button
         type="button"
         whileHover={{ scale: 1.025 }}
         whileTap={{ scale: 0.97 }}
         transition={{ type: "spring", stiffness: 280, damping: 26 }}
-        onClick={onLaunchGemini}
+        onClick={onLaunchAi}
         data-no-swipe="true"
-        title="Launch Gemini App"
-        aria-label="Launch Gemini App"
-        className="absolute bottom-2.5 left-5 flex h-6 w-6 cursor-pointer items-center justify-center rounded-full text-white/48 transition-colors hover:bg-white/12 hover:text-white/90"
+        title={aiOpenLabel}
+        aria-label={aiOpenLabel}
+        className="absolute bottom-2.5 left-5 flex h-6 cursor-pointer items-center gap-1 rounded-full px-1.5 text-white/52 transition-colors hover:bg-white/12 hover:text-white/92"
       >
-        <Plus className="h-4 w-4" />
+        <AiProviderIcon provider={preferences.aiProvider} className="h-3.5 w-3.5" />
+        <Plus className="h-2.5 w-2.5 opacity-75" />
       </motion.button>
     </div>
   );

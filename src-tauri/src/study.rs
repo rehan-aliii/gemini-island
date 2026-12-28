@@ -208,11 +208,10 @@ pub fn open_spotify_study(target: Option<String>) -> Result<String, String> {
     }
 }
 
-#[tauri::command]
-pub fn copy_to_clipboard(text: String) -> Result<(), String> {
+pub(crate) fn copy_text_native(text: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        return win32::set_clipboard_text(&text);
+        return win32::set_clipboard_text(text);
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -220,6 +219,11 @@ pub fn copy_to_clipboard(text: String) -> Result<(), String> {
         let _ = text;
         Err("copy_to_clipboard is Windows-only.".into())
     }
+}
+
+#[tauri::command]
+pub fn copy_to_clipboard(text: String) -> Result<(), String> {
+    copy_text_native(&text)
 }
 
 #[cfg(target_os = "windows")]

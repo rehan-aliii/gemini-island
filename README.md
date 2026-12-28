@@ -6,11 +6,11 @@
 
 **A tiny frosted-glass companion pill for Windows 11.**
 
-It sits quietly in the corner of your taskbar until you need it—giving you quick music and volume controls, AirPods & Bluetooth battery, a focus timer, study notes, and drag-and-drop Gmail attachments, all in one calm little place.
+It sits quietly in the corner of your taskbar until you need it—giving you quick music and volume controls, AirPods & Bluetooth battery, a focus timer, study notes, your favorite AI assistant, and drag-and-drop Gmail attachments, all in one calm little place.
 
 <p>
   <a href="../../releases/latest"><img src="https://img.shields.io/badge/Windows-11-0078D6?style=flat-square&logo=windows11&logoColor=white" alt="Windows 11" /></a>
-  <a href="../../releases/latest"><img src="https://img.shields.io/badge/Release-v1.2.0-6366F1?style=flat-square" alt="Latest Release v1.2.0" /></a>
+  <a href="../../releases/latest"><img src="https://img.shields.io/badge/Release-v1.3.0-6366F1?style=flat-square" alt="Latest Release v1.3.0" /></a>
   <img src="https://img.shields.io/badge/Memory-%3C150%20MB-34D399?style=flat-square" alt="Under 150 MB RAM" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-94A3B8?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -95,7 +95,7 @@ It sits quietly in the corner of your taskbar until you need it—giving you qui
       <img src="docs/screenshots/study-toolkit.png" alt="Class-Synced Study Toolkit" width="100%" />
       <br />
       <strong>Class-Synced Study Panel</strong><br />
-      Keep your course links, upcoming deadlines, an <em>Ask Later</em> note pad with one-click <strong>Send to Gemini</strong>, and a quick Spotify Study button together in one view.
+      Keep your course links, upcoming deadlines, an <em>Ask Later</em> note pad with one-click <strong>Send to Your AI</strong>, and a quick Spotify Study button together in one view.
     </td>
   </tr>
   <tr>
@@ -108,6 +108,7 @@ It sits quietly in the corner of your taskbar until you need it—giving you qui
     <td width="50%" valign="top">
       <br />
       <strong>Made to Stay Out of Your Way</strong><br />
+      • <strong>Works with your favorite AI</strong>—use Gemini, ChatGPT, Claude, Perplexity, Grok, or any custom AI, and swap or hide the coding tab for Cursor, VS Code, Windsurf, Terminal, or Antigravity—no API keys needed.<br />
       • <strong>Clear frosted glass</strong> that matches your wallpaper, plus a dark <strong>Obsidian</strong> look.<br />
       • <strong>Super lightweight</strong>—uses less memory than a single browser tab.<br />
       • <strong>Live weather</strong> for any city, right out of the box.<br />
@@ -122,7 +123,7 @@ It sits quietly in the corner of your taskbar until you need it—giving you qui
 ## Download & Setup
 
 1. Grab the latest build from **[Releases](../../releases/latest)** — pick the **portable `gemini-island.exe`** or the **installer** (`_x64-setup.exe` / `.msi`).
-2. Run **Gemini Island**. On a fresh install, a quick 4-step **Welcome Tour** lets you pick your screen spot, set your weather city, and learn the essentials in under a minute (re-open it anytime via **Replay Welcome Tour** in Settings). Existing users keep their saved setup untouched.
+2. Run **Gemini Island**. On a fresh install, a quick 4-step **Welcome Tour** lets you pick your screen spot, choose your favorite AI, set your weather city, and learn the essentials in under a minute (re-open it anytime via **Replay Welcome Tour** in Settings). Existing users keep their saved setup untouched.
 3. Right-click the tray icon anytime to hide/show the pill, switch **Glass / Obsidian**, move it to any corner or edge, or quit.
 
 <div align="center">

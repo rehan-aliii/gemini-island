@@ -1,55 +1,377 @@
-//! Native installed Windows Gemini app launcher & focuser.
+//! Zero-API native AI assistant launcher & focuser.
 //!
-//! Launches and focuses the exact installed Windows Gemini Electron app
-//! (`%LOCALAPPDATA%\Google\Gemini\Gemini.exe`, AppID
-//! `com.google.gemini.windows`) via `ShellExecuteW` on its Start Menu `.lnk`
-//! shortcut or `shell:AppsFolder\<AppID>` with zero console flash.
+//! Supports Gemini, ChatGPT, Claude, Perplexity, Grok, and Custom URLs:
+//! - Opening blank tries the installed desktop app first when supported
+//!   (Gemini, ChatGPT, Claude), otherwise opens in the user's preferred browser.
+//! - Sending a prompt uses URL prefill (`?q=...` or custom `{q}`) when supported
+//!   and `<= 1,800` chars; copies to Windows clipboard for Gemini (always),
+//!   ChatGPT/Claude (backup), providers without prefill, and prompts `> 1,800` chars.
 
 use serde::Serialize;
+use tauri::{AppHandle, Manager};
 
 pub const GEMINI_APP_ID: &str = "com.google.gemini.windows";
+const MAX_URL_PREFILL_CHARS: usize = 1800;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchResult {
     pub action: String, // "focused" | "launched"
     pub target: String,
+    pub provider: String,
+    pub display_name: String,
+    pub copied_to_clipboard: bool,
+    pub used_prefill: bool,
+}
+
+fn encode_query_component(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+fn normalize_http_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Custom AI URL is empty.".into());
+    }
+    let with_scheme = if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        trimmed.to_string()
+    } else if trimmed.contains("://") {
+        return Err("Custom AI URL must use http:// or https://.".into());
+    } else {
+        format!("https://{trimmed}")
+    };
+    let parsed = url::Url::parse(&with_scheme)
+        .map_err(|_| "Custom AI URL is not a valid web address.".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Custom AI URL must use http:// or https://.".into());
+    }
+    Ok(with_scheme)
+}
+
+fn strip_q_placeholder(raw_url: &str) -> String {
+    if !raw_url.contains("{q}") {
+        return raw_url.to_string();
+    }
+    let stripped = raw_url
+        .replace("?q={q}&", "?")
+        .replace("&q={q}", "")
+        .replace("?q={q}", "")
+        .replace("{q}", "");
+    stripped
+        .trim_end_matches('?')
+        .trim_end_matches('&')
+        .to_string()
+}
+
+fn open_web(url: &str, preferred_browser: &str) -> Result<String, String> {
+    if crate::gmail::open_url_in_preferred_browser(url, preferred_browser).is_ok() {
+        return Ok(url.to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        win32::shell_execute(url)?;
+        return Ok(url.to_string());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("Opening external URLs is Windows-only.".into())
+    }
+}
+
+fn copy_prompt(prompt: &str) -> bool {
+    crate::study::copy_text_native(prompt).is_ok()
 }
 
 #[tauri::command]
-pub fn launch_or_focus_gemini() -> Result<LaunchResult, String> {
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(target) = win32::focus_existing_gemini_window() {
-            return Ok(LaunchResult {
-                action: "focused".into(),
-                target,
-            });
-        }
-        let target = win32::launch_installed_gemini_app()?;
-        return Ok(LaunchResult {
-            action: "launched".into(),
-            target,
-        });
-    }
+pub fn launch_or_focus_gemini(app: AppHandle) -> Result<LaunchResult, String> {
+    launch_or_focus_ai(app, None)
+}
 
-    #[cfg(not(target_os = "windows"))]
-    {
-        Err("Gemini Windows app launcher is Windows-only.".into())
+#[tauri::command]
+pub fn launch_or_focus_ai(
+    app: AppHandle,
+    prompt: Option<String>,
+) -> Result<LaunchResult, String> {
+    let (provider, custom_name, custom_url, preferred_browser) = {
+        let state = app.state::<crate::window::WindowController>();
+        let cfg = state.config.lock().unwrap();
+        (
+            cfg.ai_provider.clone(),
+            cfg.custom_ai_name.clone(),
+            cfg.custom_ai_url.clone(),
+            cfg.preferred_browser.clone(),
+        )
+    };
+
+    let display_name = crate::window::ai_provider_display_name(&provider, &custom_name);
+    let clean_prompt = prompt
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty());
+    let prompt_len = clean_prompt.as_ref().map(|p| p.chars().count()).unwrap_or(0);
+    let can_prefill_len = prompt_len > 0 && prompt_len <= MAX_URL_PREFILL_CHARS;
+
+    let mut copied_to_clipboard = false;
+    let mut used_prefill = false;
+
+    match provider.as_str() {
+        "chatgpt" => {
+            if let Some(ref text) = clean_prompt {
+                copied_to_clipboard = copy_prompt(text);
+                if can_prefill_len {
+                    let url = format!(
+                        "https://chatgpt.com/?q={}",
+                        encode_query_component(text)
+                    );
+                    let target = open_web(&url, &preferred_browser)?;
+                    used_prefill = true;
+                    return Ok(LaunchResult {
+                        action: "launched".into(),
+                        target,
+                        provider,
+                        display_name,
+                        copied_to_clipboard,
+                        used_prefill,
+                    });
+                }
+                let target = open_web("https://chatgpt.com/", &preferred_browser)?;
+                return Ok(LaunchResult {
+                    action: "launched".into(),
+                    target,
+                    provider,
+                    display_name,
+                    copied_to_clipboard,
+                    used_prefill: false,
+                });
+            }
+
+            #[cfg(target_os = "windows")]
+            {
+                if let Some(target) = win32::focus_desktop_ai("chatgpt") {
+                    return Ok(LaunchResult {
+                        action: "focused".into(),
+                        target,
+                        provider,
+                        display_name,
+                        copied_to_clipboard: false,
+                        used_prefill: false,
+                    });
+                }
+                if let Some(target) = win32::launch_desktop_ai("chatgpt") {
+                    return Ok(LaunchResult {
+                        action: "launched".into(),
+                        target,
+                        provider,
+                        display_name,
+                        copied_to_clipboard: false,
+                        used_prefill: false,
+                    });
+                }
+            }
+
+            let target = open_web("https://chatgpt.com/", &preferred_browser)?;
+            Ok(LaunchResult {
+                action: "launched".into(),
+                target,
+                provider,
+                display_name,
+                copied_to_clipboard: false,
+                used_prefill: false,
+            })
+        }
+
+        "claude" => {
+            if let Some(ref text) = clean_prompt {
+                copied_to_clipboard = copy_prompt(text);
+                if can_prefill_len {
+                    let url = format!(
+                        "https://claude.ai/new?q={}",
+                        encode_query_component(text)
+                    );
+                    let target = open_web(&url, &preferred_browser)?;
+                    used_prefill = true;
+                    return Ok(LaunchResult {
+                        action: "launched".into(),
+                        target,
+                        provider,
+                        display_name,
+                        copied_to_clipboard,
+                        used_prefill,
+                    });
+                }
+                let target = open_web("https://claude.ai/new", &preferred_browser)?;
+                return Ok(LaunchResult {
+                    action: "launched".into(),
+                    target,
+                    provider,
+                    display_name,
+                    copied_to_clipboard,
+                    used_prefill: false,
+                });
+            }
+
+            #[cfg(target_os = "windows")]
+            {
+                if let Some(target) = win32::focus_desktop_ai("claude") {
+                    return Ok(LaunchResult {
+                        action: "focused".into(),
+                        target,
+                        provider,
+                        display_name,
+                        copied_to_clipboard: false,
+                        used_prefill: false,
+                    });
+                }
+                if let Some(target) = win32::launch_desktop_ai("claude") {
+                    return Ok(LaunchResult {
+                        action: "launched".into(),
+                        target,
+                        provider,
+                        display_name,
+                        copied_to_clipboard: false,
+                        used_prefill: false,
+                    });
+                }
+            }
+
+            let target = open_web("https://claude.ai/new", &preferred_browser)?;
+            Ok(LaunchResult {
+                action: "launched".into(),
+                target,
+                provider,
+                display_name,
+                copied_to_clipboard: false,
+                used_prefill: false,
+            })
+        }
+
+        "perplexity" => {
+            let url = if let Some(ref text) = clean_prompt {
+                if can_prefill_len {
+                    used_prefill = true;
+                    format!(
+                        "https://www.perplexity.ai/search?q={}",
+                        encode_query_component(text)
+                    )
+                } else {
+                    copied_to_clipboard = copy_prompt(text);
+                    "https://www.perplexity.ai/".to_string()
+                }
+            } else {
+                "https://www.perplexity.ai/".to_string()
+            };
+            let target = open_web(&url, &preferred_browser)?;
+            Ok(LaunchResult {
+                action: "launched".into(),
+                target,
+                provider,
+                display_name,
+                copied_to_clipboard,
+                used_prefill,
+            })
+        }
+
+        "grok" => {
+            let url = if let Some(ref text) = clean_prompt {
+                if can_prefill_len {
+                    used_prefill = true;
+                    format!("https://grok.com/?q={}", encode_query_component(text))
+                } else {
+                    copied_to_clipboard = copy_prompt(text);
+                    "https://grok.com/".to_string()
+                }
+            } else {
+                "https://grok.com/".to_string()
+            };
+            let target = open_web(&url, &preferred_browser)?;
+            Ok(LaunchResult {
+                action: "launched".into(),
+                target,
+                provider,
+                display_name,
+                copied_to_clipboard,
+                used_prefill,
+            })
+        }
+
+        "custom" => {
+            let base = normalize_http_url(&custom_url)?;
+            let url = if let Some(ref text) = clean_prompt {
+                if base.contains("{q}") && can_prefill_len {
+                    used_prefill = true;
+                    base.replace("{q}", &encode_query_component(text))
+                } else {
+                    copied_to_clipboard = copy_prompt(text);
+                    strip_q_placeholder(&base)
+                }
+            } else {
+                strip_q_placeholder(&base)
+            };
+            let target = open_web(&url, &preferred_browser)?;
+            Ok(LaunchResult {
+                action: "launched".into(),
+                target,
+                provider,
+                display_name,
+                copied_to_clipboard,
+                used_prefill,
+            })
+        }
+
+        _ => {
+            // Default: Gemini — copy prompt if sending, launch local desktop app/PWA if installed,
+            // otherwise open https://gemini.google.com/app in the user's preferred browser.
+            if let Some(ref text) = clean_prompt {
+                copied_to_clipboard = copy_prompt(text);
+            }
+
+            #[cfg(target_os = "windows")]
+            {
+                if let Some(target) = win32::focus_desktop_ai("gemini") {
+                    return Ok(LaunchResult {
+                        action: "focused".into(),
+                        target,
+                        provider: "gemini".into(),
+                        display_name: "Gemini".into(),
+                        copied_to_clipboard,
+                        used_prefill: false,
+                    });
+                }
+                if let Some(target) = win32::launch_desktop_ai("gemini") {
+                    return Ok(LaunchResult {
+                        action: "launched".into(),
+                        target,
+                        provider: "gemini".into(),
+                        display_name: "Gemini".into(),
+                        copied_to_clipboard,
+                        used_prefill: false,
+                    });
+                }
+            }
+
+            let target = open_web("https://gemini.google.com/app", &preferred_browser)?;
+            Ok(LaunchResult {
+                action: "launched".into(),
+                target,
+                provider: "gemini".into(),
+                display_name: "Gemini".into(),
+                copied_to_clipboard,
+                used_prefill: false,
+            })
+        }
     }
 }
 
-/// Checks if the currently focused window is the installed Windows Gemini app
-/// (or a browser window with `"Gemini"` in its title). Returns `None` when the
-/// foreground window is our own Gemini Island process so clicking the pill
-/// while using Gemini keeps the active session timer running smoothly.
-pub fn check_foreground_gemini() -> Option<bool> {
+/// Checks if the currently focused window is the user's selected AI assistant
+/// desktop app or matching browser tab. Returns `None` when focused on our own
+/// Island process so clicking the pill preserves the active timer.
+pub fn check_foreground_ai(provider: &str, custom_name: &str) -> Option<bool> {
     #[cfg(target_os = "windows")]
     {
-        return win32::is_foreground_gemini();
+        return win32::is_foreground_ai(provider, custom_name);
     }
     #[cfg(not(target_os = "windows"))]
     {
+        let _ = (provider, custom_name);
         Some(false)
     }
 }
@@ -71,8 +393,9 @@ mod win32 {
         GW_OWNER, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
     };
 
-    struct SearchState {
+    struct SearchState<'a> {
         own_pid: u32,
+        provider: &'a str,
         found_hwnd: usize,
         found_title: String,
     }
@@ -101,16 +424,26 @@ mod win32 {
         }
     }
 
-    fn is_installed_gemini_exe_path(path_lower: &str) -> bool {
-        path_lower.contains(r"\google\gemini\") && path_lower.ends_with(r"\gemini.exe")
+    fn matches_desktop_exe(provider: &str, path_lower: &str) -> bool {
+        match provider {
+            "gemini" => path_lower.contains(r"\google\gemini\") && path_lower.ends_with(r"\gemini.exe"),
+            "chatgpt" => {
+                path_lower.ends_with(r"\chatgpt.exe")
+                    || (path_lower.contains("openai") && path_lower.contains("chatgpt"))
+            }
+            "claude" => {
+                path_lower.contains("anthropic") && path_lower.ends_with(r"\claude.exe")
+                    || path_lower.ends_with(r"\claude.exe")
+            }
+            _ => false,
+        }
     }
 
-    unsafe extern "system" fn enum_gemini_windows(hwnd: HWND, lparam: LPARAM) -> i32 {
-        let state = &mut *(lparam as *mut SearchState);
+    unsafe extern "system" fn enum_ai_windows(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let state = &mut *(lparam as *mut SearchState<'_>);
         if IsWindowVisible(hwnd) == 0 {
             return 1;
         }
-        // Skip owned tool/popup windows.
         if !GetWindow(hwnd, GW_OWNER).is_null() {
             return 1;
         }
@@ -121,11 +454,10 @@ mod win32 {
             return 1;
         }
 
-        // Only match the real installed Windows Gemini app executable, NEVER a browser tab.
         let Some(exe_path) = process_image_path_lower(pid) else {
             return 1;
         };
-        if !is_installed_gemini_exe_path(&exe_path) {
+        if !matches_desktop_exe(state.provider, &exe_path) {
             return 1;
         }
 
@@ -141,7 +473,6 @@ mod win32 {
             return 1;
         }
 
-        // Prefer a titled main window, otherwise keep the first visible Gemini window as fallback.
         if !title.trim().is_empty() {
             state.found_hwnd = hwnd as usize;
             state.found_title = title;
@@ -149,22 +480,28 @@ mod win32 {
         }
         if state.found_hwnd == 0 {
             state.found_hwnd = hwnd as usize;
-            state.found_title = "Gemini".into();
+            state.found_title = match state.provider {
+                "chatgpt" => "ChatGPT",
+                "claude" => "Claude",
+                _ => "Gemini",
+            }
+            .into();
         }
         1
     }
 
-    pub fn focus_existing_gemini_window() -> Option<String> {
+    pub fn focus_desktop_ai(provider: &str) -> Option<String> {
         let mut search = SearchState {
             own_pid: std::process::id(),
+            provider,
             found_hwnd: 0,
             found_title: String::new(),
         };
 
         unsafe {
             EnumWindows(
-                Some(enum_gemini_windows),
-                &mut search as *mut SearchState as LPARAM,
+                Some(enum_ai_windows),
+                &mut search as *mut SearchState<'_> as LPARAM,
             );
             if search.found_hwnd == 0 {
                 return None;
@@ -181,7 +518,7 @@ mod win32 {
         }
     }
 
-    pub fn is_foreground_gemini() -> Option<bool> {
+    pub fn is_foreground_ai(provider: &str, custom_name: &str) -> Option<bool> {
         unsafe {
             let fg = GetForegroundWindow();
             if fg.is_null() {
@@ -192,7 +529,6 @@ mod win32 {
             if pid == 0 {
                 return Some(false);
             }
-            // Clicking our own Island pill/panel should not cancel an active Gemini session timer.
             if pid == std::process::id() {
                 return None;
             }
@@ -200,11 +536,10 @@ mod win32 {
             let Some(exe_path) = process_image_path_lower(pid) else {
                 return Some(false);
             };
-            if is_installed_gemini_exe_path(&exe_path) {
+            if matches_desktop_exe(provider, &exe_path) {
                 return Some(true);
             }
 
-            // Also detect a browser window titled Gemini if the user opens the web version.
             let exe_name = Path::new(&exe_path)
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -230,11 +565,25 @@ mod win32 {
                 return Some(false);
             }
             let lower = String::from_utf16_lossy(&title_buf[..title_len as usize]).to_ascii_lowercase();
-            Some(lower.contains("gemini") && !lower.contains("gemini island"))
+            if lower.contains("gemini island") {
+                return Some(false);
+            }
+            let matched = match provider {
+                "chatgpt" => lower.contains("chatgpt"),
+                "claude" => lower.contains("claude"),
+                "perplexity" => lower.contains("perplexity"),
+                "grok" => lower.contains("grok"),
+                "custom" => {
+                    let needle = custom_name.trim().to_ascii_lowercase();
+                    !needle.is_empty() && lower.contains(&needle)
+                }
+                _ => lower.contains("gemini"),
+            };
+            Some(matched)
         }
     }
 
-    fn shell_execute(target: &str) -> Result<(), String> {
+    pub fn shell_execute(target: &str) -> Result<(), String> {
         let op = wide("open");
         let file = wide(target);
         let result = unsafe {
@@ -248,7 +597,6 @@ mod win32 {
             )
         } as isize;
 
-        // Per Win32 docs, ShellExecuteW returns > 32 on success.
         if result > 32 {
             Ok(())
         } else {
@@ -256,54 +604,100 @@ mod win32 {
         }
     }
 
-    fn shortcut_candidates() -> Vec<PathBuf> {
+    fn shortcut_candidates(names: &[&str]) -> Vec<PathBuf> {
         let mut list = Vec::new();
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            let base = PathBuf::from(appdata);
-            list.push(
-                base.join(r"Microsoft\Windows\Start Menu\Programs\Gemini.lnk"),
-            );
-            list.push(
-                base.join(
-                    r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\Gemini.lnk",
-                ),
-            );
+        for name in names {
+            if let Some(appdata) = std::env::var_os("APPDATA") {
+                let base = PathBuf::from(appdata);
+                list.push(base.join(format!(r"Microsoft\Windows\Start Menu\Programs\{name}")));
+                list.push(base.join(format!(
+                    r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\{name}"
+                )));
+            }
+            list.push(PathBuf::from(format!(
+                r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\{name}"
+            )));
         }
-        list.push(PathBuf::from(
-            r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Gemini.lnk",
-        ));
         list
     }
 
-    pub fn launch_installed_gemini_app() -> Result<String, String> {
-        // 1. Prefer the exact installed Start Menu / Taskbar `.lnk` shortcut.
-        for lnk in shortcut_candidates() {
-            if lnk.is_file() {
-                let s = lnk.to_string_lossy().into_owned();
-                shell_execute(&s)?;
-                return Ok(s);
+    pub fn launch_desktop_ai(provider: &str) -> Option<String> {
+        match provider {
+            "gemini" => {
+                for lnk in shortcut_candidates(&["Gemini.lnk"]) {
+                    if lnk.is_file() {
+                        let s = lnk.to_string_lossy().into_owned();
+                        if shell_execute(&s).is_ok() {
+                            return Some(s);
+                        }
+                    }
+                }
+                let apps_folder = format!(r"shell:AppsFolder\{GEMINI_APP_ID}");
+                if shell_execute(&apps_folder).is_ok() {
+                    return Some(apps_folder);
+                }
+                if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+                    let exe = PathBuf::from(local).join(r"Google\Gemini\Gemini.exe");
+                    if exe.is_file() {
+                        let s = exe.to_string_lossy().into_owned();
+                        if shell_execute(&s).is_ok() {
+                            return Some(s);
+                        }
+                    }
+                }
+                None
             }
-        }
-
-        // 2. Fallback to shell:AppsFolder\<AppID>.
-        let apps_folder = format!(r"shell:AppsFolder\{GEMINI_APP_ID}");
-        if shell_execute(&apps_folder).is_ok() {
-            return Ok(apps_folder);
-        }
-
-        // 3. Final fallback to the direct Squirrel stub executable.
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            let exe = PathBuf::from(local).join(r"Google\Gemini\Gemini.exe");
-            if exe.is_file() {
-                let s = exe.to_string_lossy().into_owned();
-                shell_execute(&s)?;
-                return Ok(s);
+            "chatgpt" => {
+                for lnk in shortcut_candidates(&["ChatGPT.lnk"]) {
+                    if lnk.is_file() {
+                        let s = lnk.to_string_lossy().into_owned();
+                        if shell_execute(&s).is_ok() {
+                            return Some(s);
+                        }
+                    }
+                }
+                if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+                    let base = PathBuf::from(local);
+                    for rel in [r"Programs\ChatGPT\ChatGPT.exe", r"ChatGPT\ChatGPT.exe"] {
+                        let exe = base.join(rel);
+                        if exe.is_file() {
+                            let s = exe.to_string_lossy().into_owned();
+                            if shell_execute(&s).is_ok() {
+                                return Some(s);
+                            }
+                        }
+                    }
+                }
+                None
             }
+            "claude" => {
+                for lnk in shortcut_candidates(&["Claude.lnk"]) {
+                    if lnk.is_file() {
+                        let s = lnk.to_string_lossy().into_owned();
+                        if shell_execute(&s).is_ok() {
+                            return Some(s);
+                        }
+                    }
+                }
+                if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+                    let base = PathBuf::from(local);
+                    for rel in [
+                        r"AnthropicClaude\claude.exe",
+                        r"Programs\Claude\Claude.exe",
+                        r"Claude\Claude.exe",
+                    ] {
+                        let exe = base.join(rel);
+                        if exe.is_file() {
+                            let s = exe.to_string_lossy().into_owned();
+                            if shell_execute(&s).is_ok() {
+                                return Some(s);
+                            }
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
         }
-
-        // 4. Universal fallback: open Gemini in the user's default browser.
-        let web_url = "https://gemini.google.com";
-        shell_execute(web_url)?;
-        Ok(web_url.into())
     }
 }

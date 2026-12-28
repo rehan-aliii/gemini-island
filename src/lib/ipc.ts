@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   ActivityState,
+  AiProviderId,
   AntigravitySnapshot,
   AppPreferences,
   AudioSnapshot,
@@ -24,6 +25,8 @@ import type {
   WeatherLocation,
   WeatherUnit,
   WindowOffsets,
+  WorkspaceToolId,
+  WorkspaceToolStatus,
 } from "../types";
 
 export const markReady = (): Promise<void> => invoke("mark_ready");
@@ -84,13 +87,25 @@ export const getDisplayInfo = (): Promise<DisplayInfo> =>
 export const getPreferences = (): Promise<AppPreferences> =>
   invoke("get_preferences");
 
-export const setPreferences = (
-  preferredBrowser?: PreferredBrowser,
-  showAntigravityTab?: boolean,
-): Promise<AppPreferences> =>
+export const setPreferences = (patch: {
+  preferredBrowser?: PreferredBrowser;
+  showAntigravityTab?: boolean;
+  aiProvider?: AiProviderId;
+  customAiName?: string;
+  customAiUrl?: string;
+  workspaceTool?: WorkspaceToolId;
+  customToolName?: string;
+  customToolTarget?: string;
+}): Promise<AppPreferences> =>
   invoke("set_preferences", {
-    preferredBrowser: preferredBrowser ?? null,
-    showAntigravityTab: showAntigravityTab ?? null,
+    preferredBrowser: patch.preferredBrowser ?? null,
+    showAntigravityTab: patch.showAntigravityTab ?? null,
+    aiProvider: patch.aiProvider ?? null,
+    customAiName: patch.customAiName ?? null,
+    customAiUrl: patch.customAiUrl ?? null,
+    workspaceTool: patch.workspaceTool ?? null,
+    customToolName: patch.customToolName ?? null,
+    customToolTarget: patch.customToolTarget ?? null,
   });
 
 export const getOnboardingActive = (): Promise<boolean> =>
@@ -136,8 +151,17 @@ export const pickWorkspaceFolder = (): Promise<AntigravitySnapshot | null> =>
 export const focusAntigravityWindow = (): Promise<boolean> =>
   invoke("focus_antigravity_window");
 
+export const getWorkspaceToolStatus = (): Promise<WorkspaceToolStatus> =>
+  invoke("get_workspace_tool_status");
+
+export const focusOrLaunchWorkspaceTool = (): Promise<string> =>
+  invoke("focus_or_launch_workspace_tool");
+
 export const launchOrFocusGemini = (): Promise<LaunchResult> =>
   invoke("launch_or_focus_gemini");
+
+export const launchOrFocusAi = (prompt?: string): Promise<LaunchResult> =>
+  invoke("launch_or_focus_ai", { prompt: prompt ?? null });
 
 export const getMediaState = (): Promise<MediaTrack> =>
   invoke("get_media_state");

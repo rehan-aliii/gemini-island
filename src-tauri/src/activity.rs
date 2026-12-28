@@ -51,6 +51,7 @@ struct ActivityInner {
     media: Option<MediaTrack>,
     audio_active: bool,
     gemini_active: bool,
+    ai_label: String,
     process_label: Option<String>,
     session_started_at: Option<Instant>,
     last_emitted: Option<ActivityState>,
@@ -70,6 +71,7 @@ impl Default for ActivityCoordinator {
                 media: None,
                 audio_active: false,
                 gemini_active: false,
+                ai_label: "Gemini".into(),
                 process_label: None,
                 session_started_at: None,
                 last_emitted: None,
@@ -134,12 +136,17 @@ fn build_snapshot(inner: &ActivityInner) -> ActivityState {
         };
     }
 
-    // Priority 2: Installed Windows Gemini app (or Gemini browser tab) in foreground.
+    // Priority 2: Installed AI desktop app (or matching AI browser tab) in foreground.
     if gemini_active {
+        let label = if inner.ai_label.trim().is_empty() {
+            "Gemini".to_string()
+        } else {
+            inner.ai_label.clone()
+        };
         return ActivityState {
             mode: "gemini".into(),
-            title: "Gemini".into(),
-            source_app: "Gemini".into(),
+            title: label.clone(),
+            source_app: label,
             accent_kind: "gemini".into(),
             is_playing: media_playing,
             audio_active,
@@ -313,13 +320,19 @@ pub fn update_audio_active(app: &AppHandle, active: bool) {
     }
 }
 
-pub fn update_gemini_active(app: &AppHandle, active: bool) {
+pub fn update_gemini_active(app: &AppHandle, active: bool, ai_label: &str) {
     let state = app.state::<ActivityCoordinator>();
     let (changed, any_session) = {
         let mut inner = state.inner.lock().unwrap();
         let was_any = inner.gemini_active || inner.process_label.is_some();
-        let changed = inner.gemini_active != active;
+        let next_label = if ai_label.trim().is_empty() {
+            "Gemini"
+        } else {
+            ai_label.trim()
+        };
+        let changed = inner.gemini_active != active || inner.ai_label != next_label;
         inner.gemini_active = active;
+        inner.ai_label = next_label.to_string();
         let now_any = inner.gemini_active || inner.process_label.is_some();
         if now_any && !was_any {
             inner.session_started_at = Some(Instant::now());

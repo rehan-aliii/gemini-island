@@ -95,8 +95,67 @@ fn default_show_antigravity_tab() -> bool {
     true
 }
 
+fn default_ai_provider() -> String {
+    "gemini".to_string()
+}
+
+fn default_workspace_tool() -> String {
+    "antigravity".to_string()
+}
+
 fn default_onboarding_completed() -> bool {
     false
+}
+
+pub fn normalize_ai_provider(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "chatgpt" | "openai" => "chatgpt".to_string(),
+        "claude" | "anthropic" => "claude".to_string(),
+        "perplexity" => "perplexity".to_string(),
+        "grok" | "xai" => "grok".to_string(),
+        "custom" | "other" => "custom".to_string(),
+        _ => "gemini".to_string(),
+    }
+}
+
+pub fn normalize_workspace_tool(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "cursor" => "cursor".to_string(),
+        "vscode" | "vs-code" | "code" => "vscode".to_string(),
+        "windsurf" => "windsurf".to_string(),
+        "terminal" | "claude-code" | "claudecode" => "terminal".to_string(),
+        "custom" => "custom".to_string(),
+        "hidden" | "off" | "none" => "hidden".to_string(),
+        _ => "antigravity".to_string(),
+    }
+}
+
+pub fn ai_provider_display_name(provider: &str, custom_name: &str) -> String {
+    match provider {
+        "chatgpt" => "ChatGPT".to_string(),
+        "claude" => "Claude".to_string(),
+        "perplexity" => "Perplexity".to_string(),
+        "grok" => "Grok".to_string(),
+        "custom" => {
+            let trimmed = custom_name.trim();
+            if trimmed.is_empty() {
+                "Custom AI".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        }
+        _ => "Gemini".to_string(),
+    }
+}
+
+static ACTIVE_WORKSPACE_TOOL_ANTIGRAVITY: AtomicBool = AtomicBool::new(true);
+
+pub fn is_antigravity_tool_active() -> bool {
+    ACTIVE_WORKSPACE_TOOL_ANTIGRAVITY.load(Ordering::Relaxed)
+}
+
+fn sync_workspace_tool_atomic(tool: &str) {
+    ACTIVE_WORKSPACE_TOOL_ANTIGRAVITY.store(tool == "antigravity", Ordering::Relaxed);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,6 +303,18 @@ pub struct DisplayInfo {
 pub struct AppPreferences {
     pub preferred_browser: String,
     pub show_antigravity_tab: bool,
+    #[serde(default = "default_ai_provider")]
+    pub ai_provider: String,
+    #[serde(default)]
+    pub custom_ai_name: String,
+    #[serde(default)]
+    pub custom_ai_url: String,
+    #[serde(default = "default_workspace_tool")]
+    pub workspace_tool: String,
+    #[serde(default)]
+    pub custom_tool_name: String,
+    #[serde(default)]
+    pub custom_tool_target: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -263,6 +334,18 @@ pub struct AppConfig {
     pub preferred_browser: String,
     #[serde(default = "default_show_antigravity_tab")]
     pub show_antigravity_tab: bool,
+    #[serde(default = "default_ai_provider")]
+    pub ai_provider: String,
+    #[serde(default)]
+    pub custom_ai_name: String,
+    #[serde(default)]
+    pub custom_ai_url: String,
+    #[serde(default = "default_workspace_tool")]
+    pub workspace_tool: String,
+    #[serde(default)]
+    pub custom_tool_name: String,
+    #[serde(default)]
+    pub custom_tool_target: String,
     #[serde(default = "default_onboarding_completed")]
     pub onboarding_completed: bool,
 }
@@ -277,6 +360,12 @@ impl Default for AppConfig {
             position_preset: default_position_preset(),
             preferred_browser: default_preferred_browser(),
             show_antigravity_tab: default_show_antigravity_tab(),
+            ai_provider: default_ai_provider(),
+            custom_ai_name: String::new(),
+            custom_ai_url: String::new(),
+            workspace_tool: default_workspace_tool(),
+            custom_tool_name: String::new(),
+            custom_tool_target: String::new(),
             onboarding_completed: default_onboarding_completed(),
         }
     }
@@ -295,7 +384,13 @@ impl AppConfig {
     fn preferences(&self) -> AppPreferences {
         AppPreferences {
             preferred_browser: self.preferred_browser.clone(),
-            show_antigravity_tab: self.show_antigravity_tab,
+            show_antigravity_tab: self.workspace_tool != "hidden",
+            ai_provider: self.ai_provider.clone(),
+            custom_ai_name: self.custom_ai_name.clone(),
+            custom_ai_url: self.custom_ai_url.clone(),
+            workspace_tool: self.workspace_tool.clone(),
+            custom_tool_name: self.custom_tool_name.clone(),
+            custom_tool_target: self.custom_tool_target.clone(),
         }
     }
 }
@@ -318,6 +413,7 @@ pub struct WindowController {
 impl Default for WindowController {
     fn default() -> Self {
         let cfg = load_config();
+        sync_workspace_tool_atomic(&cfg.workspace_tool);
         let start_onboarding = crate::is_onboarding_flag()
             || (!crate::is_demo_mode() && !cfg.onboarding_completed);
         Self {
@@ -387,10 +483,18 @@ fn load_config() -> AppConfig {
                 .as_object()
                 .map(|m| m.contains_key("onboardingCompleted") || m.contains_key("onboarding_completed"))
                 .unwrap_or(false);
+            let has_workspace_tool_key = val
+                .as_object()
+                .map(|m| m.contains_key("workspaceTool") || m.contains_key("workspace_tool"))
+                .unwrap_or(false);
             let mut cfg = serde_json::from_value::<AppConfig>(val).ok()?;
             // Protect existing users upgrading from an older version lacking onboardingCompleted.
             if !has_onboarding_key {
                 cfg.onboarding_completed = true;
+            }
+            // Migrate legacy showAntigravityTab: false -> workspaceTool: "hidden".
+            if !has_workspace_tool_key && !cfg.show_antigravity_tab {
+                cfg.workspace_tool = "hidden".to_string();
             }
             // Reset legacy 10px default margins to the flush 48px-taskbar defaults (12 left / 4 bottom).
             if cfg.margin_left == 10 && cfg.margin_bottom == 10 {
@@ -399,6 +503,7 @@ fn load_config() -> AppConfig {
             } else if cfg.margin_bottom == 10 {
                 cfg.margin_bottom = DEFAULT_MARGIN_BOTTOM;
             }
+            let workspace_tool = normalize_workspace_tool(&cfg.workspace_tool);
             Some(AppConfig {
                 margin_left: cfg.margin_left.clamp(0, 400),
                 margin_bottom: cfg.margin_bottom.clamp(0, 300),
@@ -406,7 +511,13 @@ fn load_config() -> AppConfig {
                 theme: normalize_theme(&cfg.theme),
                 position_preset: normalize_position_preset(&cfg.position_preset),
                 preferred_browser: normalize_browser_pref(&cfg.preferred_browser),
-                show_antigravity_tab: cfg.show_antigravity_tab,
+                show_antigravity_tab: workspace_tool != "hidden",
+                ai_provider: normalize_ai_provider(&cfg.ai_provider),
+                custom_ai_name: cfg.custom_ai_name.trim().to_string(),
+                custom_ai_url: cfg.custom_ai_url.trim().to_string(),
+                workspace_tool,
+                custom_tool_name: cfg.custom_tool_name.trim().to_string(),
+                custom_tool_target: cfg.custom_tool_target.trim().to_string(),
                 onboarding_completed: cfg.onboarding_completed,
             })
         });
@@ -1722,17 +1833,26 @@ fn start_background_monitors(app: AppHandle) {
         thread::Builder::new()
             .name("island-gemini-fg".into())
             .spawn(move || {
+                let check_fg = |app_h: &AppHandle| {
+                    let (provider, custom_name) = {
+                        let st = app_h.state::<WindowController>();
+                        let cfg = st.config.lock().unwrap();
+                        (cfg.ai_provider.clone(), cfg.custom_ai_name.clone())
+                    };
+                    if let Some(is_ai) =
+                        crate::launcher::check_foreground_ai(&provider, &custom_name)
+                    {
+                        let label = ai_provider_display_name(&provider, &custom_name);
+                        crate::activity::update_gemini_active(app_h, is_ai, &label);
+                    }
+                };
                 // Initial check
-                if let Some(is_gem) = crate::launcher::check_foreground_gemini() {
-                    crate::activity::update_gemini_active(&fg_app, is_gem);
-                }
+                check_fg(&fg_app);
                 while fg_rx.recv().is_ok() {
                     // Coalesce bursty title-change events.
                     thread::sleep(Duration::from_millis(60));
                     while fg_rx.try_recv().is_ok() {}
-                    if let Some(is_gem) = crate::launcher::check_foreground_gemini() {
-                        crate::activity::update_gemini_active(&fg_app, is_gem);
-                    }
+                    check_fg(&fg_app);
                 }
             })
             .ok();
@@ -2267,15 +2387,45 @@ pub fn get_preferences(state: State<'_, WindowController>) -> AppPreferences {
 pub fn set_preferences(
     preferred_browser: Option<String>,
     show_antigravity_tab: Option<bool>,
+    ai_provider: Option<String>,
+    custom_ai_name: Option<String>,
+    custom_ai_url: Option<String>,
+    workspace_tool: Option<String>,
+    custom_tool_name: Option<String>,
+    custom_tool_target: Option<String>,
     state: State<'_, WindowController>,
 ) -> AppPreferences {
     let mut cfg = state.config.lock().unwrap();
     if let Some(browser) = preferred_browser {
         cfg.preferred_browser = normalize_browser_pref(&browser);
     }
-    if let Some(show_ag) = show_antigravity_tab {
+    if let Some(tool) = workspace_tool {
+        cfg.workspace_tool = normalize_workspace_tool(&tool);
+        cfg.show_antigravity_tab = cfg.workspace_tool != "hidden";
+    } else if let Some(show_ag) = show_antigravity_tab {
         cfg.show_antigravity_tab = show_ag;
+        if !show_ag {
+            cfg.workspace_tool = "hidden".to_string();
+        } else if cfg.workspace_tool == "hidden" {
+            cfg.workspace_tool = "antigravity".to_string();
+        }
     }
+    if let Some(ai) = ai_provider {
+        cfg.ai_provider = normalize_ai_provider(&ai);
+    }
+    if let Some(name) = custom_ai_name {
+        cfg.custom_ai_name = name.trim().to_string();
+    }
+    if let Some(url) = custom_ai_url {
+        cfg.custom_ai_url = url.trim().to_string();
+    }
+    if let Some(name) = custom_tool_name {
+        cfg.custom_tool_name = name.trim().to_string();
+    }
+    if let Some(target) = custom_tool_target {
+        cfg.custom_tool_target = target.trim().to_string();
+    }
+    sync_workspace_tool_atomic(&cfg.workspace_tool);
     save_config(&cfg);
     cfg.preferences()
 }

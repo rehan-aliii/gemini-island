@@ -226,6 +226,23 @@ export function normalizePositionPreset(raw?: string | null): PositionPreset {
 
 export type PreferredBrowser = "default" | "brave" | "chrome" | "edge" | "firefox";
 
+export type AiProviderId =
+  | "gemini"
+  | "chatgpt"
+  | "claude"
+  | "perplexity"
+  | "grok"
+  | "custom";
+
+export type WorkspaceToolId =
+  | "antigravity"
+  | "cursor"
+  | "vscode"
+  | "windsurf"
+  | "terminal"
+  | "custom"
+  | "hidden";
+
 export interface WindowOffsets {
   marginLeft: number;
   marginBottom: number;
@@ -243,11 +260,33 @@ export interface DisplayInfo {
 export interface AppPreferences {
   preferredBrowser: PreferredBrowser;
   showAntigravityTab: boolean;
+  aiProvider: AiProviderId;
+  customAiName: string;
+  customAiUrl: string;
+  workspaceTool: WorkspaceToolId;
+  customToolName: string;
+  customToolTarget: string;
 }
 
 export interface LaunchResult {
   action: "focused" | "launched";
   target: string;
+  provider?: string;
+  displayName?: string;
+  copiedToClipboard?: boolean;
+  usedPrefill?: boolean;
+}
+
+export interface WorkspaceToolStatus {
+  toolId: WorkspaceToolId;
+  displayName: string;
+  isRunning: boolean;
+  isInstalled: boolean;
+  windowTitle: string | null;
+  projectName: string | null;
+  targetPath: string | null;
+  isUrl: boolean;
+  claudeCliRunning: boolean;
 }
 
 export interface MediaTrack {

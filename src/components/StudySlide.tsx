@@ -17,14 +17,20 @@ import {
   Headphones,
   Pencil,
   Plus,
-  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
+import {
+  AiProviderIcon,
+  aiSupportsPrefill,
+  getAiDisplayName,
+  getAiSendLabel,
+} from "./AiProviderIcon";
 import * as ipc from "../lib/ipc";
 import { buildDemoStudyData } from "../lib/demoData";
 import type { FocusModeController } from "../lib/useFocusMode";
 import type {
+  AppPreferences,
   StudyData,
   StudyDeadline,
   StudyQuickLink,
@@ -32,7 +38,8 @@ import type {
 
 interface StudySlideProps {
   focus: FocusModeController;
-  onLaunchGemini: () => void;
+  preferences: AppPreferences;
+  onSendToAi: (prompt?: string) => Promise<{ copiedToClipboard?: boolean; usedPrefill?: boolean } | void>;
   demoMode?: boolean;
 }
 
@@ -150,7 +157,14 @@ function shortSpotifyLabel(uri: string): string {
   return "Custom target";
 }
 
-export function StudySlide({ focus, onLaunchGemini, demoMode = false }: StudySlideProps) {
+export function StudySlide({
+  focus,
+  preferences,
+  onSendToAi,
+  demoMode = false,
+}: StudySlideProps) {
+  const aiName = getAiDisplayName(preferences);
+  const aiSendLabel = getAiSendLabel(preferences);
   const [data, setData] = useState<StudyData>(EMPTY_STUDY_DATA);
   const [loaded, setLoaded] = useState(false);
 
@@ -196,7 +210,7 @@ export function StudySlide({ focus, onLaunchGemini, demoMode = false }: StudySli
 
   // Scratchpad state scoped to active class
   const [noteDraft, setNoteDraft] = useState("");
-  const [geminiToast, setGeminiToast] = useState(false);
+  const [aiToast, setAiToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | undefined>(undefined);
   const saveTimerRef = useRef<number | undefined>(undefined);
   const dataRef = useRef<StudyData>(data);
@@ -324,7 +338,7 @@ export function StudySlide({ focus, onLaunchGemini, demoMode = false }: StudySli
     persistNow(next);
   };
 
-  const handleSendToGemini = async () => {
+  const handleSendToAi = async () => {
     const trimmed = noteDraft.trim();
     const payload =
       trimmed.length === 0
@@ -333,32 +347,38 @@ export function StudySlide({ focus, onLaunchGemini, demoMode = false }: StudySli
           ? `[${activeClass.label}] ${trimmed}`
           : trimmed;
 
-    if (payload) {
-      let copied = false;
-      if (isTauriEnv()) {
-        try {
-          await ipc.copyToClipboard(payload);
-          copied = true;
-        } catch {
-          copied = false;
-        }
-      }
-      if (!copied && typeof navigator !== "undefined" && navigator.clipboard) {
+    const willPrefill = aiSupportsPrefill(preferences, payload.length);
+
+    if (payload && (!willPrefill || preferences.aiProvider === "gemini" || preferences.aiProvider === "chatgpt" || preferences.aiProvider === "claude")) {
+      // Clipboard fallback for non-Tauri dev previews; in Tauri the backend copies natively too.
+      if (!isTauriEnv() && typeof navigator !== "undefined" && navigator.clipboard) {
         try {
           await navigator.clipboard.writeText(payload);
         } catch {
           // ignore
         }
       }
-
-      setGeminiToast(true);
-      window.clearTimeout(toastTimerRef.current);
-      toastTimerRef.current = window.setTimeout(() => {
-        setGeminiToast(false);
-      }, 2600);
     }
 
-    onLaunchGemini();
+    const res = await onSendToAi(payload || undefined);
+
+    if (payload) {
+      const copied = res?.copiedToClipboard ?? !willPrefill;
+      const prefilled = res?.usedPrefill ?? willPrefill;
+      if (copied && !prefilled) {
+        setAiToast("Copied — press Ctrl+V");
+      } else if (prefilled && copied) {
+        setAiToast(`Sent to ${aiName} · copied`);
+      } else if (prefilled) {
+        setAiToast(`Opened in ${aiName}`);
+      } else {
+        setAiToast("Copied — press Ctrl+V");
+      }
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = window.setTimeout(() => {
+        setAiToast(null);
+      }, 2800);
+    }
   };
 
   // Per-class quick links
@@ -740,7 +760,7 @@ export function StudySlide({ focus, onLaunchGemini, demoMode = false }: StudySli
           <div className="mt-1.5 flex h-[24px] shrink-0 items-center justify-between gap-2">
             <div className="flex min-w-0 items-center">
               <AnimatePresence mode="wait" initial={false}>
-                {geminiToast ? (
+                {aiToast ? (
                   <motion.span
                     key="copied-toast"
                     initial={{ opacity: 0, y: 3 }}
@@ -750,7 +770,7 @@ export function StudySlide({ focus, onLaunchGemini, demoMode = false }: StudySli
                     className="flex items-center gap-1 truncate text-[10px] font-medium text-emerald-200/90"
                   >
                     <Check className="h-2.5 w-2.5 shrink-0" />
-                    Copied — paste in Gemini
+                    {aiToast}
                   </motion.span>
                 ) : noteDraft.length > 0 ? (
                   <motion.button
@@ -776,11 +796,15 @@ export function StudySlide({ focus, onLaunchGemini, demoMode = false }: StudySli
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.97 }}
               transition={SPRING_PRESS}
-              onClick={() => void handleSendToGemini()}
+              onClick={() => void handleSendToAi()}
+              title={aiSendLabel}
               className="flex h-[24px] shrink-0 cursor-pointer items-center gap-1 rounded-full bg-white/[0.15] px-2.5 text-[10.5px] font-semibold text-white transition-colors hover:bg-white/[0.24]"
             >
-              <Sparkles className="h-3 w-3 text-white/90" />
-              Send to Gemini
+              <AiProviderIcon
+                provider={preferences.aiProvider}
+                className="h-3 w-3 text-white/90"
+              />
+              <span className="max-w-[118px] truncate">{aiSendLabel}</span>
             </motion.button>
           </div>
         </div>

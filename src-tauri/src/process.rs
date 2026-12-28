@@ -1033,6 +1033,291 @@ pub fn focus_antigravity_window() -> bool {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceToolStatus {
+    pub tool_id: String,
+    pub display_name: String,
+    pub is_running: bool,
+    pub is_installed: bool,
+    pub window_title: Option<String>,
+    pub project_name: Option<String>,
+    pub target_path: Option<String>,
+    pub is_url: bool,
+    pub claude_cli_running: bool,
+}
+
+fn clean_project_title(tool_id: &str, raw_title: &str) -> String {
+    let mut t = raw_title.trim();
+    let suffixes: &[&str] = match tool_id {
+        "cursor" => &[" - Cursor", " — Cursor"],
+        "vscode" => &[" - Visual Studio Code", " — Visual Studio Code", " - Code"],
+        "windsurf" => &[" - Windsurf", " — Windsurf"],
+        "terminal" => &[" - Windows Terminal"],
+        _ => &[],
+    };
+    for s in suffixes {
+        if let Some(stripped) = t.strip_suffix(s) {
+            t = stripped.trim();
+            break;
+        }
+    }
+    // Many VS Code / Cursor titles are "file.ts - project - Cursor"; pick the last segment after stripping the IDE name.
+    if matches!(tool_id, "cursor" | "vscode" | "windsurf") {
+        if let Some(idx) = t.rfind(" - ") {
+            let right = t[idx + 3..].trim();
+            if !right.is_empty() && right.len() <= 48 {
+                return right.to_string();
+            }
+        }
+        if let Some(idx) = t.rfind(" — ") {
+            let right = t[idx + " — ".len()..].trim();
+            if !right.is_empty() && right.len() <= 48 {
+                return right.to_string();
+            }
+        }
+    }
+    t.to_string()
+}
+
+fn workspace_tool_display_name(tool_id: &str, custom_name: &str) -> String {
+    match tool_id {
+        "cursor" => "Cursor".into(),
+        "vscode" => "VS Code".into(),
+        "windsurf" => "Windsurf".into(),
+        "terminal" => "Terminal".into(),
+        "custom" => {
+            let trimmed = custom_name.trim();
+            if trimmed.is_empty() {
+                "Custom App".into()
+            } else {
+                trimmed.to_string()
+            }
+        }
+        "hidden" => "Hidden".into(),
+        _ => "Antigravity".into(),
+    }
+}
+
+fn normalize_custom_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        return url::Url::parse(trimmed).ok().map(|_| trimmed.to_string());
+    }
+    None
+}
+
+#[tauri::command]
+pub fn get_workspace_tool_status(app: AppHandle) -> WorkspaceToolStatus {
+    let (tool_id, custom_name, custom_target) = {
+        let state = app.state::<crate::window::WindowController>();
+        let cfg = state.config.lock().unwrap();
+        (
+            cfg.workspace_tool.clone(),
+            cfg.custom_tool_name.clone(),
+            cfg.custom_tool_target.clone(),
+        )
+    };
+    let display_name = workspace_tool_display_name(&tool_id, &custom_name);
+
+    if tool_id == "hidden" {
+        return WorkspaceToolStatus {
+            tool_id,
+            display_name,
+            is_running: false,
+            is_installed: false,
+            window_title: None,
+            project_name: None,
+            target_path: None,
+            is_url: false,
+            claude_cli_running: false,
+        };
+    }
+
+    if tool_id == "custom" {
+        if let Some(url_str) = normalize_custom_url(&custom_target) {
+            return WorkspaceToolStatus {
+                tool_id,
+                display_name,
+                is_running: false,
+                is_installed: true,
+                window_title: Some(url_str.clone()),
+                project_name: None,
+                target_path: Some(url_str),
+                is_url: true,
+                claude_cli_running: false,
+            };
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let cleaned = custom_target.trim().trim_matches('"').to_string();
+            let exists = !cleaned.is_empty() && Path::new(&cleaned).is_file();
+            let found_title = if !cleaned.is_empty() {
+                win32::find_window_title_by_exe_path(&cleaned)
+            } else {
+                None
+            };
+            return WorkspaceToolStatus {
+                tool_id,
+                display_name,
+                is_running: found_title.is_some(),
+                is_installed: exists,
+                project_name: found_title.as_deref().map(|t| t.trim().to_string()),
+                window_title: found_title,
+                target_path: if cleaned.is_empty() {
+                    None
+                } else {
+                    Some(cleaned)
+                },
+                is_url: false,
+                claude_cli_running: false,
+            };
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let (exe_names, installed_path) = match tool_id.as_str() {
+            "cursor" => (
+                &["cursor.exe"][..],
+                win32::locate_tool_executable("cursor"),
+            ),
+            "vscode" => (
+                &["code.exe"][..],
+                win32::locate_tool_executable("vscode"),
+            ),
+            "windsurf" => (
+                &["windsurf.exe"][..],
+                win32::locate_tool_executable("windsurf"),
+            ),
+            "terminal" => (
+                &["windowsterminal.exe"][..],
+                win32::locate_tool_executable("terminal"),
+            ),
+            _ => (
+                &["antigravity.exe"][..],
+                None,
+            ),
+        };
+
+        let found_title = win32::find_window_title_by_exe_names(exe_names);
+        let claude_cli_running = if tool_id == "terminal" {
+            win32::is_process_name_running("claude.exe")
+        } else {
+            false
+        };
+        let is_running = found_title.is_some() || claude_cli_running;
+        let project_name = found_title
+            .as_deref()
+            .map(|t| clean_project_title(&tool_id, t))
+            .filter(|s| !s.is_empty());
+
+        return WorkspaceToolStatus {
+            tool_id,
+            display_name,
+            is_running,
+            is_installed: is_running || installed_path.is_some(),
+            window_title: found_title,
+            project_name,
+            target_path: installed_path.map(|p| p.to_string_lossy().into_owned()),
+            is_url: false,
+            claude_cli_running,
+        };
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    WorkspaceToolStatus {
+        tool_id,
+        display_name,
+        is_running: false,
+        is_installed: false,
+        window_title: None,
+        project_name: None,
+        target_path: None,
+        is_url: false,
+        claude_cli_running: false,
+    }
+}
+
+#[tauri::command]
+pub fn focus_or_launch_workspace_tool(app: AppHandle) -> Result<String, String> {
+    let (tool_id, custom_target, preferred_browser) = {
+        let state = app.state::<crate::window::WindowController>();
+        let cfg = state.config.lock().unwrap();
+        (
+            cfg.workspace_tool.clone(),
+            cfg.custom_tool_target.clone(),
+            cfg.preferred_browser.clone(),
+        )
+    };
+
+    if tool_id == "hidden" {
+        return Err("Coding tab is hidden.".into());
+    }
+
+    if tool_id == "antigravity" {
+        if focus_antigravity_window() {
+            return Ok("focused".into());
+        }
+        return Err("Antigravity window not found.".into());
+    }
+
+    if tool_id == "custom" {
+        if let Some(url_str) = normalize_custom_url(&custom_target) {
+            crate::gmail::open_url_in_preferred_browser(&url_str, &preferred_browser)?;
+            return Ok("launched".into());
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let cleaned = custom_target.trim().trim_matches('"');
+            if cleaned.is_empty() {
+                return Err("Set a custom .exe path or URL in Settings.".into());
+            }
+            if win32::focus_window_by_exe_path(cleaned) {
+                return Ok("focused".into());
+            }
+            if Path::new(cleaned).is_file() {
+                win32::shell_open_path(cleaned)?;
+                return Ok("launched".into());
+            }
+            return Err("Custom app path was not found.".into());
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let exe_names: &[&str] = match tool_id.as_str() {
+            "cursor" => &["cursor.exe"],
+            "vscode" => &["code.exe"],
+            "windsurf" => &["windsurf.exe"],
+            "terminal" => &["windowsterminal.exe"],
+            _ => return Err("Unsupported tool.".into()),
+        };
+
+        if win32::focus_window_by_exe_names(exe_names) {
+            return Ok("focused".into());
+        }
+
+        if let Some(path) = win32::locate_tool_executable(&tool_id) {
+            win32::shell_open_path(&path.to_string_lossy())?;
+            return Ok("launched".into());
+        }
+
+        if tool_id == "terminal" {
+            if win32::shell_open_path("wt.exe").is_ok() {
+                return Ok("launched".into());
+            }
+            win32::shell_open_path("powershell.exe")?;
+            return Ok("launched".into());
+        }
+
+        Err(format!("Could not find installed executable for {tool_id}."))
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    Err("Workspace tool launcher is Windows-only.".into())
+}
+
 #[cfg(target_os = "windows")]
 mod win32 {
     use super::*;
@@ -1293,13 +1578,20 @@ mod win32 {
         false
     }
 
-    struct AgWindowSearch {
-        own_pid: u32,
-        found_hwnd: usize,
+    pub fn focus_antigravity() -> bool {
+        focus_window_by_exe_names(&["antigravity.exe"])
     }
 
-    unsafe extern "system" fn enum_antigravity_windows(hwnd: HWND, lparam: LPARAM) -> i32 {
-        let state = &mut *(lparam as *mut AgWindowSearch);
+    struct ExeWindowSearch<'a> {
+        own_pid: u32,
+        exe_names: &'a [&'a str],
+        exe_path_exact: Option<String>,
+        found_hwnd: usize,
+        found_title: String,
+    }
+
+    unsafe extern "system" fn enum_tool_windows(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let state = &mut *(lparam as *mut ExeWindowSearch<'_>);
         if IsWindowVisible(hwnd) == 0 {
             return 1;
         }
@@ -1314,13 +1606,30 @@ mod win32 {
         let Some(exe_path) = process_image_path_lower(pid) else {
             return 1;
         };
-        if !exe_path.ends_with(r"\antigravity.exe") {
+        let matched = if let Some(ref target) = state.exe_path_exact {
+            exe_path == *target
+                || Path::new(&exe_path).file_name() == Path::new(target).file_name()
+        } else {
+            let file_name = Path::new(&exe_path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            state.exe_names.iter().any(|n| *n == file_name)
+        };
+        if !matched {
             return 1;
         }
-        let mut buf = [0u16; 128];
+
+        let mut buf = [0u16; 256];
         let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-        if len > 0 {
+        let title = if len > 0 {
+            String::from_utf16_lossy(&buf[..len as usize])
+        } else {
+            String::new()
+        };
+        if !title.trim().is_empty() {
             state.found_hwnd = hwnd as usize;
+            state.found_title = title;
             return 0;
         }
         if state.found_hwnd == 0 {
@@ -1329,15 +1638,60 @@ mod win32 {
         1
     }
 
-    pub fn focus_antigravity() -> bool {
-        let mut search = AgWindowSearch {
+    pub fn find_window_title_by_exe_names(exe_names: &[&str]) -> Option<String> {
+        let mut search = ExeWindowSearch {
             own_pid: std::process::id(),
+            exe_names,
+            exe_path_exact: None,
             found_hwnd: 0,
+            found_title: String::new(),
         };
         unsafe {
             EnumWindows(
-                Some(enum_antigravity_windows),
-                &mut search as *mut AgWindowSearch as LPARAM,
+                Some(enum_tool_windows),
+                &mut search as *mut ExeWindowSearch<'_> as LPARAM,
+            );
+        }
+        if search.found_hwnd == 0 {
+            None
+        } else {
+            Some(search.found_title)
+        }
+    }
+
+    pub fn find_window_title_by_exe_path(exe_path: &str) -> Option<String> {
+        let mut search = ExeWindowSearch {
+            own_pid: std::process::id(),
+            exe_names: &[],
+            exe_path_exact: Some(exe_path.trim().trim_matches('"').to_ascii_lowercase()),
+            found_hwnd: 0,
+            found_title: String::new(),
+        };
+        unsafe {
+            EnumWindows(
+                Some(enum_tool_windows),
+                &mut search as *mut ExeWindowSearch<'_> as LPARAM,
+            );
+        }
+        if search.found_hwnd == 0 {
+            None
+        } else {
+            Some(search.found_title)
+        }
+    }
+
+    pub fn focus_window_by_exe_names(exe_names: &[&str]) -> bool {
+        let mut search = ExeWindowSearch {
+            own_pid: std::process::id(),
+            exe_names,
+            exe_path_exact: None,
+            found_hwnd: 0,
+            found_title: String::new(),
+        };
+        unsafe {
+            EnumWindows(
+                Some(enum_tool_windows),
+                &mut search as *mut ExeWindowSearch<'_> as LPARAM,
             );
             if search.found_hwnd == 0 {
                 return false;
@@ -1352,6 +1706,152 @@ mod win32 {
             SetForegroundWindow(hwnd);
             true
         }
+    }
+
+    pub fn focus_window_by_exe_path(exe_path: &str) -> bool {
+        let mut search = ExeWindowSearch {
+            own_pid: std::process::id(),
+            exe_names: &[],
+            exe_path_exact: Some(exe_path.trim().trim_matches('"').to_ascii_lowercase()),
+            found_hwnd: 0,
+            found_title: String::new(),
+        };
+        unsafe {
+            EnumWindows(
+                Some(enum_tool_windows),
+                &mut search as *mut ExeWindowSearch<'_> as LPARAM,
+            );
+            if search.found_hwnd == 0 {
+                return false;
+            }
+            let hwnd = search.found_hwnd as HWND;
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            } else {
+                ShowWindow(hwnd, SW_SHOW);
+            }
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+            true
+        }
+    }
+
+    pub fn is_process_name_running(target_lower: &str) -> bool {
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == INVALID_HANDLE_VALUE {
+                return false;
+            }
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut found = false;
+            if Process32FirstW(snap, &mut entry) != 0 {
+                loop {
+                    let len = entry
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_ascii_lowercase();
+                    if name == target_lower {
+                        found = true;
+                        break;
+                    }
+                    if Process32NextW(snap, &mut entry) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snap);
+            found
+        }
+    }
+
+    pub fn shell_open_path(target: &str) -> Result<(), String> {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let wide = |s: &str| -> Vec<u16> {
+            OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+        };
+        let op = wide("open");
+        let file = wide(target);
+        let rc = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        } as isize;
+        if rc > 32 {
+            Ok(())
+        } else {
+            Err(format!("ShellExecuteW failed ({rc}) for {target}"))
+        }
+    }
+
+    pub fn locate_tool_executable(tool_id: &str) -> Option<PathBuf> {
+        let mut candidates = Vec::new();
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
+        let pf = std::env::var_os("ProgramFiles").map(PathBuf::from);
+        let pf86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
+
+        match tool_id {
+            "cursor" => {
+                if let Some(l) = local {
+                    candidates.push(l.join(r"Programs\cursor\Cursor.exe"));
+                    candidates.push(l.join(r"Programs\Cursor\Cursor.exe"));
+                    candidates.push(l.join(r"Cursor\Cursor.exe"));
+                }
+                if let Some(p) = pf {
+                    candidates.push(p.join(r"Cursor\Cursor.exe"));
+                }
+                if let Some(a) = appdata {
+                    candidates.push(a.join(r"Microsoft\Windows\Start Menu\Programs\Cursor\Cursor.lnk"));
+                    candidates.push(a.join(r"Microsoft\Windows\Start Menu\Programs\Cursor.lnk"));
+                }
+            }
+            "vscode" => {
+                if let Some(l) = local {
+                    candidates.push(l.join(r"Programs\Microsoft VS Code\Code.exe"));
+                }
+                if let Some(p) = pf {
+                    candidates.push(p.join(r"Microsoft VS Code\Code.exe"));
+                }
+                if let Some(p) = pf86 {
+                    candidates.push(p.join(r"Microsoft VS Code\Code.exe"));
+                }
+                if let Some(a) = appdata {
+                    candidates.push(a.join(r"Microsoft\Windows\Start Menu\Programs\Visual Studio Code\Visual Studio Code.lnk"));
+                }
+            }
+            "windsurf" => {
+                if let Some(l) = local {
+                    candidates.push(l.join(r"Programs\Windsurf\Windsurf.exe"));
+                    candidates.push(l.join(r"Windsurf\Windsurf.exe"));
+                }
+                if let Some(p) = pf {
+                    candidates.push(p.join(r"Windsurf\Windsurf.exe"));
+                }
+                if let Some(a) = appdata {
+                    candidates.push(a.join(r"Microsoft\Windows\Start Menu\Programs\Windsurf\Windsurf.lnk"));
+                    candidates.push(a.join(r"Microsoft\Windows\Start Menu\Programs\Windsurf.lnk"));
+                }
+            }
+            "terminal" => {
+                if let Some(l) = local {
+                    candidates.push(l.join(r"Microsoft\WindowsApps\wt.exe"));
+                }
+            }
+            _ => {}
+        }
+        candidates.into_iter().find(|p| p.is_file())
     }
 
     pub fn spawn_monitor(app: AppHandle) {
@@ -1379,6 +1879,27 @@ mod win32 {
                 }
 
                 loop {
+                    // Strict low-RAM rule: never scan processes or files unless Antigravity is the selected tool.
+                    if !crate::window::is_antigravity_tool_active() {
+                        if last_active_label.is_some() {
+                            last_active_label = None;
+                            last_active_at = None;
+                            let mon = app.state::<AntigravityMonitorState>();
+                            let mut sig = mon.signals.lock().unwrap();
+                            sig.is_running = false;
+                            sig.read_now = false;
+                            sig.run_now = false;
+                            sig.active_cmd_pid = None;
+                            sig.active_command = None;
+                            sig.cached_cmdlines.clear();
+                            drop(sig);
+                            crate::activity::update_process_active(&app, None);
+                        }
+                        prev_cpu.clear();
+                        thread::sleep(Duration::from_secs(3));
+                        continue;
+                    }
+
                     thread::sleep(POLL_INTERVAL);
 
                     let procs = snapshot_processes();

@@ -1,18 +1,28 @@
 import { useState } from "react";
 import { motion } from "framer-motion";
-import { Check, FolderPlus, Sparkles } from "lucide-react";
+import { Check, ExternalLink, FolderPlus, Play } from "lucide-react";
+import { AiProviderIcon, getAiOpenLabel } from "./AiProviderIcon";
+import { getWorkspaceToolIcon, getWorkspaceToolLabel } from "./WorkspaceToolMeta";
 import { CompanionEyes, useOrbBounce } from "./CompanionFace";
-import type { AntigravitySnapshot, StepStatus } from "../types";
+import type {
+  AntigravitySnapshot,
+  AppPreferences,
+  StepStatus,
+  WorkspaceToolStatus,
+} from "../types";
 
 interface AntigravitySlideProps {
   snapshot: AntigravitySnapshot | null;
+  toolStatus: WorkspaceToolStatus | null;
+  preferences: AppPreferences;
   elapsedSecs: number;
   loading: boolean;
   bounceKey?: number;
   onSelectWorkspace: (path: string) => void;
   onPickFolder: () => void;
   onFocusAntigravity: () => void;
-  onLaunchGemini: () => void;
+  onFocusOrLaunchTool: () => void;
+  onLaunchAi: () => void;
   onOpenPreferences?: () => void;
 }
 
@@ -80,17 +90,175 @@ const WS_DOT_COLORS = [
 
 export function AntigravitySlide({
   snapshot,
+  toolStatus,
+  preferences,
   elapsedSecs,
   loading,
   bounceKey,
   onSelectWorkspace,
   onPickFolder,
   onFocusAntigravity,
-  onLaunchGemini,
+  onFocusOrLaunchTool,
+  onLaunchAi,
   onOpenPreferences,
 }: AntigravitySlideProps) {
   const [orbHovered, setOrbHovered] = useState(false);
   const orbControls = useOrbBounce(bounceKey, true);
+  const aiOpenLabel = getAiOpenLabel(preferences);
+  const isAntigravityMode = preferences.workspaceTool === "antigravity";
+
+  // Dedicated zero-API view for Cursor, VS Code, Windsurf, Claude Code / Terminal, or Custom App.
+  if (!isAntigravityMode) {
+    const toolLabel = getWorkspaceToolLabel(preferences);
+    const ToolIcon = getWorkspaceToolIcon(preferences.workspaceTool);
+    const isRunning = Boolean(toolStatus?.isRunning);
+    const isInstalled = Boolean(toolStatus?.isInstalled);
+    const isUrl = Boolean(toolStatus?.isUrl);
+    const projectName = toolStatus?.projectName?.trim() || null;
+    const rawTitle = toolStatus?.windowTitle?.trim() || null;
+    const claudeRunning = Boolean(toolStatus?.claudeCliRunning);
+    const actionLabel = isUrl
+      ? `Open ${toolLabel}`
+      : isRunning
+        ? `Focus ${toolLabel}`
+        : `Launch ${toolLabel}`;
+
+    return (
+      <div className="flex h-full w-full items-center justify-between gap-4 px-6 pb-3.5 pt-1.5">
+        {/* Left: Companion orb + tool name */}
+        <div className="flex w-[144px] shrink-0 flex-col items-start gap-2.5">
+          <motion.button
+            type="button"
+            onClick={onFocusOrLaunchTool}
+            onMouseEnter={() => setOrbHovered(true)}
+            onMouseLeave={() => setOrbHovered(false)}
+            whileHover={{ scale: 1.025 }}
+            whileTap={{ scale: 0.97 }}
+            animate={orbControls}
+            transition={{ type: "spring", stiffness: 220, damping: 18, mass: 0.9 }}
+            data-no-swipe="true"
+            title={actionLabel}
+            aria-label={actionLabel}
+            style={{
+              width: 58,
+              height: 58,
+              backgroundColor: "#050507",
+              boxShadow: isRunning
+                ? "inset 0 1px 0 rgba(255,255,255,0.16), 0 0 0 1px rgba(52,211,153,0.34), 0 0 14px rgba(52,211,153,0.14), 0 8px 18px rgba(0,0,0,0.38)"
+                : "inset 0 1px 0 rgba(255,255,255,0.14), 0 0 0 1px rgba(255,255,255,0.14), 0 6px 16px rgba(0,0,0,0.35)",
+            }}
+            className="flex cursor-pointer items-center justify-center rounded-full"
+          >
+            <CompanionEyes
+              variant="monitor"
+              hovered={orbHovered}
+              focused={isRunning}
+              boostWarm={false}
+            />
+          </motion.button>
+
+          <div>
+            <div className="flex items-center gap-1.5 text-[14.5px] font-semibold tracking-[-0.015em] text-white/95">
+              <ToolIcon className="h-3.5 w-3.5 text-white/75" />
+              <span className="truncate">{toolLabel}</span>
+            </div>
+            <div className="mt-1 flex items-center gap-1.5 text-[11px] font-medium text-white/58">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  isRunning
+                    ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.85)]"
+                    : isUrl
+                      ? "bg-sky-300/80"
+                      : "bg-white/28"
+                }`}
+              />
+              <span>
+                {loading
+                  ? "Checking…"
+                  : isRunning
+                    ? claudeRunning
+                      ? "Claude Code active"
+                      : "Running"
+                    : isUrl
+                      ? "Web tool ready"
+                      : isInstalled
+                        ? "Not running"
+                        : "Not detected"}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Right: Active project / window title card + Focus / Launch CTA */}
+        <div
+          className="flex min-w-0 flex-1 flex-col justify-between gap-3 rounded-2xl bg-black/24 p-4 ring-1 ring-white/10"
+          style={{
+            boxShadow: "inset 0 1px 0 rgba(255,255,255,0.06)",
+          }}
+        >
+          <div className="min-w-0">
+            <div className="text-[10px] font-semibold uppercase tracking-[0.06em] text-white/44">
+              {isUrl ? "Target URL" : "Active Workspace"}
+            </div>
+            <div className="mt-1 truncate text-[16px] font-semibold tracking-[-0.02em] text-white/94">
+              {projectName || (isUrl ? toolLabel : isRunning ? toolLabel : "Ready to launch")}
+            </div>
+            <div className="mt-1 truncate font-mono text-[10.5px] text-white/48">
+              {rawTitle ||
+                toolStatus?.targetPath ||
+                (preferences.workspaceTool === "custom"
+                  ? "Configure a path or URL in Settings"
+                  : `Standard Windows install lookup for ${toolLabel}`)}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2" data-no-swipe="true">
+            <motion.button
+              type="button"
+              whileHover={{ scale: 1.02 }}
+              whileTap={{ scale: 0.97 }}
+              transition={{ type: "spring", stiffness: 280, damping: 26 }}
+              onClick={onFocusOrLaunchTool}
+              className="flex cursor-pointer items-center gap-1.5 rounded-full bg-white px-4 py-1.5 text-[11.5px] font-semibold text-[#0c0d12] transition-opacity hover:opacity-92"
+            >
+              {isUrl ? (
+                <ExternalLink className="h-3.5 w-3.5" />
+              ) : (
+                <Play className="h-3 w-3 fill-current" />
+              )}
+              <span>{actionLabel}</span>
+            </motion.button>
+
+            <motion.button
+              type="button"
+              whileHover={{ scale: 1.02 }}
+              whileTap={{ scale: 0.97 }}
+              transition={{ type: "spring", stiffness: 280, damping: 26 }}
+              onClick={onLaunchAi}
+              title={aiOpenLabel}
+              className="flex cursor-pointer items-center gap-1.5 rounded-full bg-white/[0.11] px-3 py-1.5 text-[11px] font-medium text-white/86 transition-colors hover:bg-white/[0.19] hover:text-white"
+            >
+              <AiProviderIcon
+                provider={preferences.aiProvider}
+                className="h-3.5 w-3.5"
+              />
+              <span>{aiOpenLabel}</span>
+            </motion.button>
+
+            {onOpenPreferences && (
+              <button
+                type="button"
+                onClick={onOpenPreferences}
+                className="ml-auto cursor-pointer rounded-full px-2.5 py-1 text-[10.5px] font-medium text-white/46 transition-colors hover:bg-white/[0.08] hover:text-white/84"
+              >
+                Change tool
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const isRunning = snapshot?.isRunning ?? false;
   const agInstalled =
@@ -146,11 +314,12 @@ export function AntigravitySlide({
           </button>
           <button
             type="button"
-            onClick={onLaunchGemini}
+            onClick={onLaunchAi}
+            title={aiOpenLabel}
             className="flex cursor-pointer items-center gap-1.5 rounded-full bg-white/[0.08] px-3.5 py-1.5 text-[11.5px] font-medium text-white/80 hover:bg-white/[0.16] hover:text-white"
           >
-            <Sparkles className="h-3.5 w-3.5" />
-            Open Gemini
+            <AiProviderIcon provider={preferences.aiProvider} className="h-3.5 w-3.5" />
+            {aiOpenLabel}
           </button>
           {onOpenPreferences && (
             <button
@@ -286,12 +455,12 @@ export function AntigravitySlide({
               type="button"
               whileTap={{ scale: 0.97 }}
               transition={{ type: "spring", stiffness: 280, damping: 26 }}
-              onClick={onLaunchGemini}
-              title="Open Windows Gemini App"
-              aria-label="Open Windows Gemini App"
+              onClick={onLaunchAi}
+              title={aiOpenLabel}
+              aria-label={aiOpenLabel}
               className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full text-white/62 transition-colors hover:bg-white/12 hover:text-white"
             >
-              <Sparkles className="h-3.5 w-3.5" />
+              <AiProviderIcon provider={preferences.aiProvider} className="h-3.5 w-3.5" />
             </motion.button>
 
             <motion.button

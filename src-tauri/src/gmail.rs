@@ -443,7 +443,7 @@ fn shell_open_target(target: &str) -> Result<(), String> {
     }
 }
 
-fn open_url_in_preferred_browser(url: &str, pref: &str) -> Result<(bool, String), String> {
+pub(crate) fn open_url_in_preferred_browser(url: &str, pref: &str) -> Result<(bool, String), String> {
     let trimmed = url.trim();
     if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
         return Err("Only http/https URLs can be opened.".into());

@@ -36,6 +36,8 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { AiProviderIcon, getAiOpenLabel } from "./AiProviderIcon";
+import { getWorkspaceToolIcon, getWorkspaceToolLabel } from "./WorkspaceToolMeta";
 import { CompanionEyes, type CompanionReaction, type EyeExpression } from "./CompanionFace";
 import { AudioVisualizer } from "./AudioVisualizer";
 import { HomeSlide } from "./HomeSlide";
@@ -92,6 +94,7 @@ import {
   type WeatherLocation,
   type WeatherUnit,
   type WindowOffsets,
+  type WorkspaceToolStatus,
 } from "../types";
 
 // Silky, critically-damped fluid curves ("zero sharp animations" pass).
@@ -286,6 +289,7 @@ export function Island() {
   const [activity, setActivity] = useState<ActivityState>(EMPTY_ACTIVITY);
   const [displayedActivity, setDisplayedActivity] = useState<ActivityState>(EMPTY_ACTIVITY);
   const [agSnapshot, setAgSnapshot] = useState<AntigravitySnapshot | null>(null);
+  const [toolStatus, setToolStatus] = useState<WorkspaceToolStatus | null>(null);
   const [agLoading, setAgLoading] = useState(false);
   const [pillActiveVisible, setPillActiveVisible] = useState(false);
   const [media, setMedia] = useState<MediaTrack>(EMPTY_MEDIA);
@@ -304,6 +308,12 @@ export function Island() {
   const [preferences, setPreferences] = useState<AppPreferences>({
     preferredBrowser: "default",
     showAntigravityTab: true,
+    aiProvider: "gemini",
+    customAiName: "",
+    customAiUrl: "",
+    workspaceTool: "antigravity",
+    customToolName: "",
+    customToolTarget: "",
   });
   const [demoMode, setDemoMode] = useState(false);
   const [demoView, setDemoView] = useState<string | null>(null);
@@ -471,6 +481,19 @@ export function Island() {
     try {
       const snap = await ipc.getAntigravitySnapshot();
       setAgSnapshot(snap);
+    } catch {
+      // ignore transient errors
+    } finally {
+      if (showLoading) setAgLoading(false);
+    }
+  }, []);
+
+  const refreshWorkspaceTool = useCallback(async (showLoading = false) => {
+    if (!isTauriEnv()) return;
+    if (showLoading) setAgLoading(true);
+    try {
+      const status = await ipc.getWorkspaceToolStatus();
+      setToolStatus(status);
     } catch {
       // ignore transient errors
     } finally {
@@ -718,19 +741,43 @@ export function Island() {
     };
   }, [onboardingActive, expanded, pillHovered, volPopoverOpen, trayBusy]);
 
-  // On-demand Antigravity snapshot: fetch ONLY when the tab is open; poll ONLY while actively running.
+  // On-demand coding/agent status: ONLY fetch when pill is expanded and tab is visible.
+  // Strict low-RAM rule: zero polling when collapsed or when set to "hidden".
+  const isToolTabVisible = preferences.workspaceTool !== "hidden";
+  const isAntigravityTool = preferences.workspaceTool === "antigravity";
   const antigravityRunning = Boolean(
-    activity.processActive && activity.processLabel === "Antigravity",
+    isAntigravityTool &&
+      activity.processActive &&
+      activity.processLabel === "Antigravity",
   );
   useEffect(() => {
-    if (!expanded || activeSlide !== "antigravity" || !isTauriEnv() || demoMode) return;
-    void refreshAntigravity(!agSnapshot);
-    if (!antigravityRunning) return;
-    const id = window.setInterval(() => {
-      void refreshAntigravity(false);
-    }, 2500);
-    return () => window.clearInterval(id);
-  }, [expanded, activeSlide, antigravityRunning, refreshAntigravity, demoMode]);
+    if (!expanded || activeSlide !== "antigravity" || !isToolTabVisible || !isTauriEnv() || demoMode) {
+      return;
+    }
+    if (isAntigravityTool) {
+      void refreshAntigravity(!agSnapshot);
+      if (!antigravityRunning) return;
+      const id = window.setInterval(() => {
+        void refreshAntigravity(false);
+      }, 2500);
+      return () => window.clearInterval(id);
+    } else {
+      void refreshWorkspaceTool(!toolStatus);
+      const id = window.setInterval(() => {
+        void refreshWorkspaceTool(false);
+      }, 3000);
+      return () => window.clearInterval(id);
+    }
+  }, [
+    expanded,
+    activeSlide,
+    isToolTabVisible,
+    isAntigravityTool,
+    antigravityRunning,
+    refreshAntigravity,
+    refreshWorkspaceTool,
+    demoMode,
+  ]);
 
   // Smooth simulated visualizer loop exclusively while in Demo Mode.
   useEffect(() => {
@@ -872,7 +919,19 @@ export function Island() {
           ipc.loadTrayFiles().then(setKeptFiles),
           ipc.getWindowOffsets().then(setOffsets),
           ipc.getDisplayInfo().then(setDisplayInfo),
-          ipc.getPreferences().then(setPreferences),
+          ipc.getPreferences().then((p) => {
+            const wsTool = p.workspaceTool ?? (p.showAntigravityTab ? "antigravity" : "hidden");
+            setPreferences({
+              preferredBrowser: p.preferredBrowser ?? "default",
+              showAntigravityTab: wsTool !== "hidden",
+              aiProvider: p.aiProvider ?? "gemini",
+              customAiName: p.customAiName ?? "",
+              customAiUrl: p.customAiUrl ?? "",
+              workspaceTool: wsTool,
+              customToolName: p.customToolName ?? "",
+              customToolTarget: p.customToolTarget ?? "",
+            });
+          }),
           ipc.getTheme().then((t) => {
             const next: IslandTheme = t === "obsidian" ? "obsidian" : "glass";
             themeRef.current = next;
@@ -1533,12 +1592,21 @@ export function Island() {
     if (isTauriEnv()) void ipc.setTheme(next);
   }, [theme, refreshBackdrop, refreshPillBackdrop]);
 
-  const visibleNavItems = preferences.showAntigravityTab
-    ? NAV_ITEMS
-    : NAV_ITEMS.filter((n) => n.id !== "antigravity");
-  const visibleSlideOrder = preferences.showAntigravityTab
-    ? SLIDE_ORDER
-    : SLIDE_ORDER.filter((id) => id !== "antigravity");
+  const toolTabHidden = preferences.workspaceTool === "hidden";
+  const dynamicToolLabel = getWorkspaceToolLabel(preferences);
+  const DynamicToolIcon = getWorkspaceToolIcon(preferences.workspaceTool);
+  const aiOpenLabel = getAiOpenLabel(preferences);
+
+  const visibleNavItems = NAV_ITEMS.filter(
+    (n) => !(n.id === "antigravity" && toolTabHidden),
+  ).map((n) =>
+    n.id === "antigravity"
+      ? { ...n, label: dynamicToolLabel, icon: DynamicToolIcon }
+      : n,
+  );
+  const visibleSlideOrder = toolTabHidden
+    ? SLIDE_ORDER.filter((id) => id !== "antigravity")
+    : SLIDE_ORDER;
 
   const goToSlide = useCallback(
     (target: SlideId) => {
@@ -1612,14 +1680,16 @@ export function Island() {
     }
   };
 
-  const handleGeminiLaunch = () => {
+  const handleAiLaunch = async (prompt?: string) => {
     triggerBounce();
     triggerReaction("happy");
     setMenuOpen(false);
-    if (isTauriEnv()) {
-      void ipc.launchOrFocusGemini().catch((err) => {
-        console.error("Failed to launch Gemini:", err);
-      });
+    if (!isTauriEnv()) return;
+    try {
+      return await ipc.launchOrFocusAi(prompt);
+    } catch (err) {
+      console.error("Failed to launch AI assistant:", err);
+      return undefined;
     }
   };
 
@@ -1627,6 +1697,20 @@ export function Island() {
     if (isTauriEnv()) {
       void ipc.focusAntigravityWindow();
     }
+  };
+
+  const handleFocusOrLaunchTool = () => {
+    if (!isTauriEnv()) return;
+    void ipc
+      .focusOrLaunchWorkspaceTool()
+      .then(() => {
+        window.setTimeout(() => {
+          void refreshWorkspaceTool(false);
+        }, 450);
+      })
+      .catch((err) => {
+        console.error("Failed to launch coding tool:", err);
+      });
   };
 
   const handleSelectWorkspace = (path: string) => {
@@ -1814,20 +1898,75 @@ export function Island() {
     }
   };
 
+  const prefsSaveTimerRef = useRef<number | undefined>(undefined);
+
   const handlePreferencesChange = (patch: Partial<AppPreferences>) => {
+    const nextTool =
+      patch.workspaceTool ??
+      (patch.showAntigravityTab === false
+        ? "hidden"
+        : patch.showAntigravityTab === true && preferences.workspaceTool === "hidden"
+          ? "antigravity"
+          : preferences.workspaceTool);
+
     const merged: AppPreferences = {
       preferredBrowser: patch.preferredBrowser ?? preferences.preferredBrowser,
-      showAntigravityTab: patch.showAntigravityTab ?? preferences.showAntigravityTab,
+      showAntigravityTab: nextTool !== "hidden",
+      aiProvider: patch.aiProvider ?? preferences.aiProvider,
+      customAiName: patch.customAiName ?? preferences.customAiName,
+      customAiUrl: patch.customAiUrl ?? preferences.customAiUrl,
+      workspaceTool: nextTool,
+      customToolName: patch.customToolName ?? preferences.customToolName,
+      customToolTarget: patch.customToolTarget ?? preferences.customToolTarget,
     };
     setPreferences(merged);
-    if (!merged.showAntigravityTab && activeSlide === "antigravity") {
+    if (nextTool === "hidden" && activeSlide === "antigravity") {
       setActiveSlide("home");
     }
+    if (patch.workspaceTool && patch.workspaceTool !== preferences.workspaceTool) {
+      setToolStatus(null);
+    }
+
     if (isTauriEnv() && !demoMode) {
-      void ipc
-        .setPreferences(merged.preferredBrowser, merged.showAntigravityTab)
-        .then(setPreferences)
-        .catch(() => {});
+      const isTextOnlyEdit =
+        "customAiName" in patch ||
+        "customAiUrl" in patch ||
+        "customToolName" in patch ||
+        "customToolTarget" in patch;
+
+      window.clearTimeout(prefsSaveTimerRef.current);
+      if (isTextOnlyEdit) {
+        prefsSaveTimerRef.current = window.setTimeout(() => {
+          void ipc
+            .setPreferences({
+              preferredBrowser: merged.preferredBrowser,
+              showAntigravityTab: merged.showAntigravityTab,
+              aiProvider: merged.aiProvider,
+              customAiName: merged.customAiName,
+              customAiUrl: merged.customAiUrl,
+              workspaceTool: merged.workspaceTool,
+              customToolName: merged.customToolName,
+              customToolTarget: merged.customToolTarget,
+            })
+            .catch(() => {});
+        }, 280);
+      } else {
+        void ipc
+          .setPreferences({
+            preferredBrowser: merged.preferredBrowser,
+            showAntigravityTab: merged.showAntigravityTab,
+            aiProvider: merged.aiProvider,
+            customAiName: merged.customAiName,
+            customAiUrl: merged.customAiUrl,
+            workspaceTool: merged.workspaceTool,
+            customToolName: merged.customToolName,
+            customToolTarget: merged.customToolTarget,
+          })
+          .then((saved) => {
+            setPreferences(saved);
+          })
+          .catch(() => {});
+      }
     }
   };
 
@@ -2086,10 +2225,12 @@ export function Island() {
             backdropUrl={backdropUrl}
             offsets={offsets}
             audio={audio}
+            preferences={preferences}
             weatherConfig={weatherConfig}
             demoMode={demoMode}
             initialStep={onboardingStep}
             onChangePlacement={handleOnboardingPlacementChange}
+            onChangePreferences={handlePreferencesChange}
             onSelectWeatherLocation={handleOnboardingWeatherLocation}
             onToggleWeatherUnit={handleOnboardingWeatherUnit}
             onFinish={handleExitOnboarding}
@@ -2699,11 +2840,14 @@ export function Island() {
                           >
                             <button
                               type="button"
-                              onClick={handleGeminiLaunch}
+                              onClick={() => void handleAiLaunch()}
                               className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[11.5px] font-medium text-white/90 transition-colors hover:bg-white/12"
                             >
-                              <Sparkles className="h-3.5 w-3.5 text-amber-300" />
-                              Launch Gemini App
+                              <AiProviderIcon
+                                provider={preferences.aiProvider}
+                                className="h-3.5 w-3.5 text-amber-300"
+                              />
+                              <span className="truncate">{aiOpenLabel}</span>
                             </button>
                             <button
                               type="button"
@@ -2842,6 +2986,7 @@ export function Island() {
                               activity={activity}
                               audio={audio}
                               media={media}
+                              preferences={preferences}
                               audioLevels={audioLevels}
                               audioPeak={audioPeak}
                               liveAudioActive={liveAudioActive}
@@ -2850,7 +2995,7 @@ export function Island() {
                               expressionOverride={demoExpression}
                               disableBlink={Boolean(demoExpression)}
                               bounceKey={bounceKey}
-                              onLaunchGemini={handleGeminiLaunch}
+                              onLaunchAi={() => void handleAiLaunch()}
                               onJumpToAntigravity={() => goToSlide("antigravity")}
                               onJumpToMusic={() => goToSlide("music")}
                               onJumpToCalendar={() => goToSlide("calendar")}
@@ -2860,13 +3005,16 @@ export function Island() {
                           {activeSlide === "antigravity" && (
                             <AntigravitySlide
                               snapshot={agSnapshot}
+                              toolStatus={toolStatus}
+                              preferences={preferences}
                               elapsedSecs={activity.geminiElapsedSecs}
                               loading={agLoading}
                               bounceKey={bounceKey}
                               onSelectWorkspace={handleSelectWorkspace}
                               onPickFolder={handlePickFolder}
                               onFocusAntigravity={handleFocusAntigravity}
-                              onLaunchGemini={handleGeminiLaunch}
+                              onFocusOrLaunchTool={handleFocusOrLaunchTool}
+                              onLaunchAi={() => void handleAiLaunch()}
                               onOpenPreferences={() => setEditingPosition(true)}
                             />
                           )}
@@ -2917,8 +3065,9 @@ export function Island() {
                           {activeSlide === "study" && (
                             <StudySlide
                               focus={focus}
+                              preferences={preferences}
                               demoMode={demoMode}
-                              onLaunchGemini={handleGeminiLaunch}
+                              onSendToAi={handleAiLaunch}
                             />
                           )}
                           {activeSlide === "tray" && (

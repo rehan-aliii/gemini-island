@@ -196,13 +196,16 @@ pub fn run() {
             quit_app,
             // Unified activity state
             activity::get_activity_state,
-            // Antigravity local monitor
+            // Antigravity & swappable coding/agent tool monitor
             process::get_antigravity_snapshot,
             process::select_antigravity_workspace,
             process::pick_workspace_folder,
             process::focus_antigravity_window,
-            // Gemini standalone launcher
+            process::get_workspace_tool_status,
+            process::focus_or_launch_workspace_tool,
+            // AI assistant launcher (Gemini, ChatGPT, Claude, Perplexity, Grok, Custom)
             launcher::launch_or_focus_gemini,
+            launcher::launch_or_focus_ai,
             // Media, synced lyrics & volume (+ Equalizer APO boost)
             media::get_media_state,
             media::media_play_pause,
