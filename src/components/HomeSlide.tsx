@@ -4,9 +4,16 @@ import { Headphones, Plus } from "lucide-react";
 import { AiProviderIcon, getAiOpenLabel } from "./AiProviderIcon";
 import { getWorkspaceToolIcon, getWorkspaceToolLabel } from "./WorkspaceToolMeta";
 import { AudioVisualizer } from "./AudioVisualizer";
-import { CompanionEyes, useOrbBounce, type CompanionReaction, type EyeExpression } from "./CompanionFace";
+import {
+  CompanionEyes,
+  useOrbBounce,
+  type CompanionReaction,
+  type EyeExpression,
+  type SleepPhase,
+} from "./CompanionFace";
 import { MiniBatteryIcon } from "./MiniBatteryIcon";
 import { formatClock12hParts } from "../lib/time";
+import type { AlbumAccent } from "../lib/albumAccent";
 import type {
   AccentKind,
   ActivityState,
@@ -30,6 +37,13 @@ interface HomeSlideProps {
   expressionOverride?: EyeExpression;
   disableBlink?: boolean;
   bounceKey?: number;
+  albumAccent?: AlbumAccent | null;
+  volumeBoostActive?: boolean;
+  volumeMutedActive?: boolean;
+  pluggedInPulse?: boolean;
+  lowBattery?: boolean;
+  sleepPhase?: SleepPhase;
+  wakeKey?: number;
   onLaunchAi: () => void;
   onJumpToAntigravity: () => void;
   onJumpToMusic: () => void;
@@ -65,6 +79,13 @@ export function HomeSlide({
   expressionOverride,
   disableBlink = false,
   bounceKey,
+  albumAccent = null,
+  volumeBoostActive = false,
+  volumeMutedActive = false,
+  pluggedInPulse = false,
+  lowBattery = false,
+  sleepPhase = "awake",
+  wakeKey = 0,
   onLaunchAi,
   onJumpToAntigravity,
   onJumpToMusic,
@@ -151,16 +172,27 @@ export function HomeSlide({
       </div>
 
       {/* CENTER: Large 116px pitch-black circular eye orb */}
-      <div className="flex shrink-0 items-center justify-center">
+      <div className="relative flex shrink-0 items-center justify-center">
+        {/* Soft ambient halo behind eyes tinted to album art when playing */}
+        {albumAccent && (media.isPlaying || liveAudioActive) && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -inset-4 rounded-full transition-opacity duration-500"
+            style={{
+              background: `radial-gradient(circle, ${albumAccent.haloCss} 0%, transparent 68%)`,
+              filter: "blur(10px)",
+            }}
+          />
+        )}
         <motion.button
           type="button"
           onClick={onLaunchAi}
           onMouseEnter={() => setOrbHovered(true)}
           onMouseLeave={() => setOrbHovered(false)}
           whileHover={{ scale: 1.025 }}
-          whileTap={{ scale: 0.97 }}
+          whileTap={{ scale: 0.975 }}
           animate={orbControls}
-          transition={{ type: "spring", stiffness: 220, damping: 18, mass: 0.9 }}
+          transition={{ type: "spring", stiffness: 260, damping: 28, mass: 0.9 }}
           data-no-swipe="true"
           aria-label={aiOpenLabel}
           title={aiOpenLabel}
@@ -168,11 +200,15 @@ export function HomeSlide({
             width: 116,
             height: 116,
             backgroundColor: "#050507",
-            boxShadow: isAntigravityActive
-              ? "inset 0 1px 0 rgba(255,255,255,0.16), 0 0 0 1px rgba(167,139,250,0.34), 0 0 16px rgba(96,165,250,0.16), 0 12px 28px rgba(0,0,0,0.38)"
-              : "inset 0 1px 0 rgba(255,255,255,0.14), 0 0 0 1px rgba(255,255,255,0.14), 0 12px 28px rgba(0,0,0,0.36)",
+            boxShadow: pluggedInPulse
+              ? "inset 0 1px 0 rgba(255,255,255,0.16), 0 0 0 1px rgba(52,211,153,0.58), 0 0 22px rgba(52,211,153,0.28), 0 12px 28px rgba(0,0,0,0.38)"
+              : isAntigravityActive
+                ? "inset 0 1px 0 rgba(255,255,255,0.16), 0 0 0 1px rgba(167,139,250,0.34), 0 0 16px rgba(96,165,250,0.16), 0 12px 28px rgba(0,0,0,0.38)"
+                : albumAccent && (media.isPlaying || liveAudioActive)
+                  ? `inset 0 1px 0 rgba(255,255,255,0.14), 0 0 0 1px ${albumAccent.rimCss}, 0 0 18px ${albumAccent.haloCss}, 0 12px 28px rgba(0,0,0,0.36)`
+                  : "inset 0 1px 0 rgba(255,255,255,0.14), 0 0 0 1px rgba(255,255,255,0.14), 0 12px 28px rgba(0,0,0,0.36)",
           }}
-          className="relative flex cursor-pointer items-center justify-center rounded-full transition-shadow duration-300"
+          className="relative flex cursor-pointer items-center justify-center rounded-full transition-shadow duration-500"
         >
           <CompanionEyes
             variant="hero"
@@ -182,6 +218,12 @@ export function HomeSlide({
             audioPeak={audioPeak}
             audioActive={liveAudioActive}
             thinking={isAntigravityActive}
+            volumeBoostActive={volumeBoostActive}
+            volumeMutedActive={volumeMutedActive}
+            pluggedInPulse={pluggedInPulse}
+            lowBattery={lowBattery}
+            sleepPhase={sleepPhase}
+            wakeKey={wakeKey}
             boostWarm={false}
             expressionOverride={expressionOverride}
             disableBlink={disableBlink}

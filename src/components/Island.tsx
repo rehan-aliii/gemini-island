@@ -13,21 +13,25 @@ import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
+  Bell,
   BookOpen,
   Calendar,
   Check,
+  ChevronRight,
   CloudSun,
+  Crop,
+  Download,
   Droplets,
   Home,
   Inbox,
   Moon,
   MoreHorizontal,
-  Move,
   Music2,
   Pause,
   Play,
   Power,
   RefreshCw,
+  Settings,
   SkipBack,
   SkipForward,
   Sparkles,
@@ -38,7 +42,17 @@ import {
 } from "lucide-react";
 import { AiProviderIcon, getAiOpenLabel } from "./AiProviderIcon";
 import { getWorkspaceToolIcon, getWorkspaceToolLabel } from "./WorkspaceToolMeta";
-import { CompanionEyes, type CompanionReaction, type EyeExpression } from "./CompanionFace";
+import {
+  CompanionEyes,
+  type CompanionReaction,
+  type EyeExpression,
+  type SleepPhase,
+} from "./CompanionFace";
+import {
+  CollapsedMicroWidget,
+  resolveCollapsedWidgetAvailability,
+} from "./CollapsedMicroWidget";
+import { extractAlbumAccent, type AlbumAccent } from "../lib/albumAccent";
 import { AudioVisualizer } from "./AudioVisualizer";
 import { HomeSlide } from "./HomeSlide";
 import { AntigravitySlide } from "./AntigravitySlide";
@@ -71,7 +85,11 @@ import * as ipc from "../lib/ipc";
 import { formatElapsedClock } from "../lib/time";
 import { WEATHER_REFRESH_MS } from "../lib/weather";
 import { useFocusMode } from "../lib/useFocusMode";
+import { useTaskReminders } from "../lib/useReminders";
 import {
+  DEFAULT_HOTKEYS_CONFIG,
+  DEFAULT_VISUAL_PREFS,
+  GLASS_PRESETS,
   ISLAND_GEOMETRY,
   SLIDE_ORDER,
   normalizePositionPreset,
@@ -82,13 +100,21 @@ import {
   type AudioSnapshot,
   type CalendarAgenda,
   type DisplayInfo,
+  type HotkeyActionId,
+  type HotkeysStatus,
   type IslandTheme,
   type MediaTrack,
+  type PhoneTransferSession,
+  type PhoneTransferStatusPayload,
   type PillMode,
   type PositionPreset,
+  type PowerStatus,
   type SlideId,
+  type TrayConvertBanner,
   type TrayFileItem,
   type TrayProgressPayload,
+  type UpdaterProgressPayload,
+  type UpdaterStatus,
   type WeatherConfig,
   type WeatherData,
   type WeatherLocation,
@@ -101,7 +127,7 @@ import {
 const SPRING_MORPH = {
   type: "spring" as const,
   stiffness: 260,
-  damping: 30,
+  damping: 28,
   mass: 0.9,
 };
 
@@ -113,8 +139,9 @@ const SPRING_HOVER = {
 
 const SPRING_TAB = {
   type: "spring" as const,
-  stiffness: 300,
-  damping: 32,
+  stiffness: 280,
+  damping: 29,
+  mass: 0.9,
 };
 
 const CONTENT_TRANSITION = {
@@ -124,16 +151,25 @@ const CONTENT_TRANSITION = {
 
 const SLIDE_VARIANTS = {
   enter: (direction: number) => ({
-    x: direction >= 0 ? 4 : -4,
+    x: direction >= 0 ? 5 : -5,
     opacity: 0,
   }),
   center: {
     x: 0,
     opacity: 1,
+    transition: {
+      duration: 0.28,
+      ease: [0.22, 1, 0.36, 1] as const,
+      delay: 0.025,
+    },
   },
   exit: (direction: number) => ({
-    x: direction >= 0 ? -4 : 4,
+    x: direction >= 0 ? -5 : 5,
     opacity: 0,
+    transition: {
+      duration: 0.16,
+      ease: [0.22, 1, 0.36, 1] as const,
+    },
   }),
 };
 
@@ -314,7 +350,38 @@ export function Island() {
     workspaceTool: "antigravity",
     customToolName: "",
     customToolTarget: "",
+    ...DEFAULT_VISUAL_PREFS,
+    fullscreenAutoHide: true,
+    autoCheckUpdates: true,
+    hotkeys: DEFAULT_HOTKEYS_CONFIG,
   });
+  const [hotkeysStatus, setHotkeysStatus] = useState<HotkeysStatus | null>(null);
+  const [updaterStatus, setUpdaterStatus] = useState<UpdaterStatus | null>(null);
+  const [fullscreenHidden, setFullscreenHidden] = useState(false);
+  const fullscreenHiddenRef = useRef(false);
+  fullscreenHiddenRef.current = fullscreenHidden;
+  const [widgetNowMs, setWidgetNowMs] = useState(() => Date.now());
+  const [albumAccent, setAlbumAccent] = useState<AlbumAccent | null>(null);
+  const [powerStatus, setPowerStatus] = useState<PowerStatus>({
+    onAc: true,
+    batteryPercent: null,
+    hasBattery: false,
+    justPluggedIn: false,
+  });
+  const [pluggedInPulse, setPluggedInPulse] = useState(false);
+  const pluggedInTimerRef = useRef<number | undefined>(undefined);
+  const [sleepPhase, setSleepPhase] = useState<SleepPhase>("awake");
+  const [wakeKey, setWakeKey] = useState(0);
+  const sleepPhaseRef = useRef<SleepPhase>("awake");
+  sleepPhaseRef.current = sleepPhase;
+  const drowsyTimerRef = useRef<number | undefined>(undefined);
+  const idleSleepEnabledRef = useRef(true);
+  idleSleepEnabledRef.current = preferences.idleSleepEnabled;
+  const [dragProximity, setDragProximity] = useState(0);
+  const [volumeReactActive, setVolumeReactActive] = useState(false);
+  const volumeReactTimerRef = useRef<number | undefined>(undefined);
+  const sheenRef = useRef<HTMLDivElement>(null);
+  const [panelHovered, setPanelHovered] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
   const [demoView, setDemoView] = useState<string | null>(null);
   const [demoExpression, setDemoExpression] = useState<EyeExpression | undefined>(undefined);
@@ -343,6 +410,27 @@ export function Island() {
   const [lastSentBrowserLabel, setLastSentBrowserLabel] = useState<string | undefined>(undefined);
   const [lastSentNames, setLastSentNames] = useState<string[]>([]);
   const [trayError, setTrayError] = useState<TrayErrorState | null>(null);
+  const [ffmpegAvailable, setFfmpegAvailable] = useState(false);
+  const [convertBanner, setConvertBanner] = useState<TrayConvertBanner | null>(null);
+  const [snipBanner, setSnipBanner] = useState<string | null>(null);
+
+  // Instant Phone Transfer (ephemeral local HTTP + offline SVG QR) state
+  const [phoneSession, setPhoneSession] = useState<PhoneTransferSession | null>(null);
+  const [phoneStatus, setPhoneStatus] = useState<
+    "ready" | "connected" | "completed" | "expired" | "closed" | "error"
+  >("ready");
+  const [phoneStatusMessage, setPhoneStatusMessage] = useState("");
+  const [phoneRemainingSecs, setPhoneRemainingSecs] = useState(90);
+  const phoneSessionRef = useRef<PhoneTransferSession | null>(null);
+  phoneSessionRef.current = phoneSession;
+  const phoneStatusRef = useRef(phoneStatus);
+  phoneStatusRef.current = phoneStatus;
+  const phoneCountdownRef = useRef<number | undefined>(undefined);
+
+  // Unified Task Reminders brief happy blink hold on peek completion
+  const [peekHappyHold, setPeekHappyHold] = useState(false);
+  const peekHappyTimerRef = useRef<number | undefined>(undefined);
+  const legacyMigratedRef = useRef(false);
 
   // Companion eye tracking, live reaction & organic bubble bounce state
   const [pillHovered, setPillHovered] = useState(false);
@@ -448,7 +536,7 @@ export function Island() {
   );
 
   const refreshPillBackdrop = useCallback((force = false) => {
-    if (!isTauriEnv() || themeRef.current !== "glass") return;
+    if (!isTauriEnv() || themeRef.current !== "glass" || fullscreenHiddenRef.current) return;
     const now = Date.now();
     if (!force && now - lastPillCaptureAtRef.current < 180) return;
     lastPillCaptureAtRef.current = now;
@@ -462,7 +550,7 @@ export function Island() {
   }, []);
 
   const refreshBackdrop = useCallback((force = false) => {
-    if (!isTauriEnv() || themeRef.current !== "glass") return;
+    if (!isTauriEnv() || themeRef.current !== "glass" || fullscreenHiddenRef.current) return;
     const now = Date.now();
     if (!force && now - lastCaptureAtRef.current < 180) return;
     lastCaptureAtRef.current = now;
@@ -590,29 +678,153 @@ export function Island() {
         void refreshWeather();
       });
     const id = window.setInterval(() => {
+      if (fullscreenHiddenRef.current) return;
       void refreshWeather();
     }, WEATHER_REFRESH_MS);
     return () => window.clearInterval(id);
   }, [refreshWeather, demoMode]);
 
-  // Compute exact 5-state PillMode and push it to Rust hit-testing.
+  // Compute exact 6-state PillMode and push it to Rust hit-testing.
+  const canReminderPeek =
+    !expanded &&
+    !onboardingActive &&
+    !volPopoverOpen &&
+    !dragActiveRef.current &&
+    !(focus.lockedIn && focus.activeNudge);
+  const handleCompleteTaskById = useCallback((id: string) => {
+    if (isTauriEnv() && !demoMode) {
+      void ipc.toggleCalendarTask(id).then(setAgenda);
+    } else {
+      setAgenda((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) =>
+          t.id === id ? { ...t, completed: true } : t,
+        ),
+      }));
+    }
+  }, [demoMode]);
+
+  const reminders = useTaskReminders({
+    tasks: agenda.tasks,
+    todayDate: agenda.todayDate,
+    demoMode,
+    canPeek: canReminderPeek,
+    onCompleteTask: handleCompleteTaskById,
+  });
+
+  // One-time safe migration: move any uncompleted legacy reminders.json item into the unified Calendar Tasks list.
+  useEffect(() => {
+    if (!agenda.connected || demoMode || !isTauriEnv() || legacyMigratedRef.current) {
+      return;
+    }
+    legacyMigratedRef.current = true;
+    void ipc
+      .popLegacyReminderTitles()
+      .then(async (titles) => {
+        if (!titles || titles.length === 0) return;
+        const existingLower = new Set(
+          agenda.tasks.map((t) => t.title.trim().toLowerCase()),
+        );
+        let allOk = true;
+        for (const title of titles) {
+          if (existingLower.has(title.trim().toLowerCase())) continue;
+          try {
+            const updated = await ipc.addCalendarTask(title, agenda.todayDate);
+            setAgenda(updated);
+            if (updated.syncError) {
+              allOk = false;
+            }
+          } catch {
+            allOk = false;
+          }
+        }
+        if (allOk) {
+          await ipc.clearLegacyRemindersFile().catch(() => {});
+        }
+      })
+      .catch(() => {});
+  }, [agenda.connected, agenda.todayDate, demoMode]);
+
   const isCalendarExpanded =
     expanded && !editingPosition && activeSlide === "calendar";
-  const showActiveCapsule = pillActiveVisible || focus.lockedIn;
+  const isReminderPeek =
+    !expanded && !focus.lockedIn && (reminders.isPeeking || peekHappyHold);
+  const isUpdaterBusy =
+    updaterStatus?.state === "downloading" ||
+    updaterStatus?.state === "verifying" ||
+    updaterStatus?.state === "installing";
+  const isUpdatePeek =
+    !expanded &&
+    !onboardingActive &&
+    !fullscreenHidden &&
+    !focus.lockedIn &&
+    !isReminderPeek &&
+    Boolean(
+      updaterStatus?.availableVersion &&
+        (updaterStatus.peekVisible || isUpdaterBusy) &&
+        (updaterStatus.state === "available" || isUpdaterBusy) &&
+        (updaterStatus.isTestBanner ||
+          isUpdaterBusy ||
+          !(displayedActivity.mode === "media" && displayedActivity.isPlaying)),
+    );
+  const showActiveCapsule =
+    pillActiveVisible || focus.lockedIn || isReminderPeek || isUpdatePeek;
   const isMediaInlinePill =
     !expanded &&
     !focus.lockedIn &&
+    !isReminderPeek &&
+    !isUpdatePeek &&
     showActiveCapsule &&
     displayedActivity.mode !== "gemini";
+
+  // Refresh collapsed micro-widget clock / countdown / battery strictly when visible & selected.
+  useEffect(() => {
+    if (fullscreenHidden || expanded || showActiveCapsule) return;
+    const mode = preferences.collapsedWidget;
+    if (mode === "clock" || mode === "next_event") {
+      setWidgetNowMs(Date.now());
+      const id = window.setInterval(() => {
+        setWidgetNowMs(Date.now());
+      }, 30_000);
+      return () => window.clearInterval(id);
+    }
+    if (mode === "battery" && isTauriEnv() && !demoMode) {
+      void ipc.getPowerStatus().then(setPowerStatus).catch(() => {});
+      const id = window.setInterval(() => {
+        void ipc.getPowerStatus().then(setPowerStatus).catch(() => {});
+      }, 60_000);
+      return () => window.clearInterval(id);
+    }
+    return undefined;
+  }, [fullscreenHidden, expanded, showActiveCapsule, preferences.collapsedWidget, demoMode]);
+
+  const effectiveCollapsedWidget =
+    !expanded && !showActiveCapsule
+      ? resolveCollapsedWidgetAvailability(
+          preferences.collapsedWidget,
+          weather,
+          agenda,
+          powerStatus,
+          widgetNowMs,
+        )
+      : "none";
+  const showMicroWidget = effectiveCollapsedWidget !== "none";
+
   const currentPillMode: PillMode = expanded
     ? isCalendarExpanded
       ? "expanded_calendar"
       : "expanded"
-    : isMediaInlinePill
-      ? "media_pill"
-      : showActiveCapsule
-        ? "active_pill"
-        : "idle";
+    : isReminderPeek || isUpdatePeek
+      ? "reminder_pill"
+      : isMediaInlinePill
+        ? "media_pill"
+        : showActiveCapsule
+          ? "active_pill"
+          : effectiveCollapsedWidget === "next_event"
+            ? "widget_event_pill"
+            : showMicroWidget
+              ? "widget_pill"
+              : "idle";
 
   useEffect(() => {
     if (!isTauriEnv()) return;
@@ -705,6 +917,11 @@ export function Island() {
       window.clearTimeout(dragLeaveTimerRef.current);
       window.clearTimeout(trayStageTimerRef.current);
       window.clearTimeout(sentAutoCollapseTimerRef.current);
+      window.clearInterval(phoneCountdownRef.current);
+      window.clearTimeout(peekHappyTimerRef.current);
+      window.clearTimeout(pluggedInTimerRef.current);
+      window.clearTimeout(drowsyTimerRef.current);
+      window.clearTimeout(volumeReactTimerRef.current);
       if (trayRafRef.current !== undefined) cancelAnimationFrame(trayRafRef.current);
     };
   }, []);
@@ -715,10 +932,20 @@ export function Island() {
     trayStage === "hover" ||
     trayStage === "gulping" ||
     trayStage === "processing" ||
-    trayStage === "uploading";
+    trayStage === "uploading" ||
+    (trayStage === "phone_qr" &&
+      (phoneStatus === "ready" || phoneStatus === "connected"));
   useEffect(() => {
     if (!isTauriEnv()) return;
-    if (onboardingActive || expanded || pillHovered || volPopoverOpen || trayBusy) {
+    if (
+      onboardingActive ||
+      expanded ||
+      pillHovered ||
+      volPopoverOpen ||
+      trayBusy ||
+      isReminderPeek ||
+      isUpdatePeek
+    ) {
       window.clearTimeout(lowMemTimerRef.current);
       lowMemTimerRef.current = undefined;
       window.clearTimeout(backdropClearTimerRef.current);
@@ -739,7 +966,7 @@ export function Island() {
       window.clearTimeout(backdropClearTimerRef.current);
       window.clearTimeout(lowMemTimerRef.current);
     };
-  }, [onboardingActive, expanded, pillHovered, volPopoverOpen, trayBusy]);
+  }, [onboardingActive, expanded, pillHovered, volPopoverOpen, trayBusy, isReminderPeek, isUpdatePeek]);
 
   // On-demand coding/agent status: ONLY fetch when pill is expanded and tab is visible.
   // Strict low-RAM rule: zero polling when collapsed or when set to "hidden".
@@ -917,10 +1144,17 @@ export function Island() {
           ipc.getMediaState().then(setMedia),
           ipc.getAudioState().then(setAudio),
           ipc.loadTrayFiles().then(setKeptFiles),
+          ipc.detectFileToolsCapabilities().then((caps) => {
+            setFfmpegAvailable(Boolean(caps?.ffmpegAvailable));
+          }),
           ipc.getWindowOffsets().then(setOffsets),
           ipc.getDisplayInfo().then(setDisplayInfo),
           ipc.getPreferences().then((p) => {
             const wsTool = p.workspaceTool ?? (p.showAntigravityTab ? "antigravity" : "hidden");
+            const preset =
+              p.glassPreset === "smoked" || p.glassPreset === "frosted"
+                ? p.glassPreset
+                : "clear";
             setPreferences({
               preferredBrowser: p.preferredBrowser ?? "default",
               showAntigravityTab: wsTool !== "hidden",
@@ -930,8 +1164,48 @@ export function Island() {
               workspaceTool: wsTool,
               customToolName: p.customToolName ?? "",
               customToolTarget: p.customToolTarget ?? "",
+              glassPreset: preset,
+              blurStrength:
+                typeof p.blurStrength === "number"
+                  ? p.blurStrength
+                  : DEFAULT_VISUAL_PREFS.blurStrength,
+              glassOpacity:
+                typeof p.glassOpacity === "number"
+                  ? p.glassOpacity
+                  : DEFAULT_VISUAL_PREFS.glassOpacity,
+              cursorSheenEnabled:
+                typeof p.cursorSheenEnabled === "boolean"
+                  ? p.cursorSheenEnabled
+                  : DEFAULT_VISUAL_PREFS.cursorSheenEnabled,
+              adaptiveAlbumGlow:
+                typeof p.adaptiveAlbumGlow === "boolean"
+                  ? p.adaptiveAlbumGlow
+                  : DEFAULT_VISUAL_PREFS.adaptiveAlbumGlow,
+              idleSleepEnabled:
+                typeof p.idleSleepEnabled === "boolean"
+                  ? p.idleSleepEnabled
+                  : DEFAULT_VISUAL_PREFS.idleSleepEnabled,
+              collapsedWidget:
+                p.collapsedWidget === "weather" ||
+                p.collapsedWidget === "next_event" ||
+                p.collapsedWidget === "battery" ||
+                p.collapsedWidget === "clock"
+                  ? p.collapsedWidget
+                  : "none",
+              fullscreenAutoHide:
+                typeof p.fullscreenAutoHide === "boolean"
+                  ? p.fullscreenAutoHide
+                  : true,
+              autoCheckUpdates:
+                typeof p.autoCheckUpdates === "boolean"
+                  ? p.autoCheckUpdates
+                  : true,
+              hotkeys: p.hotkeys ?? DEFAULT_HOTKEYS_CONFIG,
             });
           }),
+          ipc.getHotkeysStatus().then(setHotkeysStatus),
+          ipc.getUpdaterStatus().then(setUpdaterStatus).catch(() => {}),
+          ipc.getPowerStatus().then(setPowerStatus),
           ipc.getTheme().then((t) => {
             const next: IslandTheme = t === "obsidian" ? "obsidian" : "glass";
             themeRef.current = next;
@@ -997,6 +1271,347 @@ export function Island() {
     }
   }, [refreshBackdrop]);
 
+  // 1-second countdown bar for active local QR phone transfer server
+  useEffect(() => {
+    window.clearInterval(phoneCountdownRef.current);
+    phoneCountdownRef.current = undefined;
+    if (
+      trayStage !== "phone_qr" ||
+      !phoneSession ||
+      (phoneStatus !== "ready" && phoneStatus !== "connected")
+    ) {
+      return;
+    }
+    phoneCountdownRef.current = window.setInterval(() => {
+      setPhoneRemainingSecs((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(phoneCountdownRef.current);
+          phoneCountdownRef.current = undefined;
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => {
+      window.clearInterval(phoneCountdownRef.current);
+      phoneCountdownRef.current = undefined;
+    };
+  }, [trayStage, phoneSession, phoneStatus]);
+
+  const stopTrayTimers = useCallback(() => {
+    window.clearTimeout(trayStageTimerRef.current);
+    trayStageTimerRef.current = undefined;
+    window.clearTimeout(sentAutoCollapseTimerRef.current);
+    sentAutoCollapseTimerRef.current = undefined;
+    if (trayRafRef.current !== undefined) {
+      cancelAnimationFrame(trayRafRef.current);
+      trayRafRef.current = undefined;
+    }
+  }, []);
+
+  const stopPhoneTransferQuiet = useCallback(() => {
+    window.clearInterval(phoneCountdownRef.current);
+    phoneCountdownRef.current = undefined;
+    if (isTauriEnv() && phoneSessionRef.current && !phoneSessionRef.current.demo) {
+      void ipc.stopPhoneTransfer().catch(() => {});
+    }
+    setPhoneSession(null);
+    setPhoneStatus("ready");
+    setPhoneStatusMessage("");
+  }, []);
+
+  const activatePhoneSession = useCallback(
+    (session: PhoneTransferSession) => {
+      stopTrayTimers();
+      setTrayError(null);
+      setPhoneSession(session);
+      setPhoneStatus("ready");
+      setPhoneStatusMessage("");
+      setPhoneRemainingSecs(session.expiresInSecs);
+      setActiveSlide("tray");
+      setTrayStage("phone_qr");
+      setExpanded(true);
+      triggerBounce();
+    },
+    [stopTrayTimers, triggerBounce],
+  );
+
+  const handleSendToPhone = useCallback(
+    (overrideFiles?: TrayFileItem[]) => {
+      const files = overrideFiles ?? stagedFilesRef.current;
+      if (files.length === 0 || !isTauriEnv()) return;
+      suppressBlurUntilRef.current = Date.now() + 800;
+      void ipc
+        .startPhoneTransferFiles(files.map((f) => f.path))
+        .then((session) => {
+          activatePhoneSession(session);
+        })
+        .catch((err) => {
+          setTrayError({
+            kind: "phone_transfer",
+            headline: "Couldn't start phone transfer",
+            detail: typeof err === "string" ? err : "Check your Wi-Fi connection.",
+          });
+          setTrayStage("error");
+        });
+    },
+    [activatePhoneSession],
+  );
+
+  const handleTransferPickFile = useCallback(() => {
+    if (!isTauriEnv()) return;
+    suppressBlurUntilRef.current = Date.now() + 8000;
+    void ipc
+      .pickTransferFiles()
+      .then((paths) => {
+        if (!paths || paths.length === 0) return;
+        return ipc.startPhoneTransferFiles(paths).then((session) => {
+          activatePhoneSession(session);
+        });
+      })
+      .catch((err) => {
+        setTrayError({
+          kind: "phone_transfer",
+          headline: "Couldn't start phone transfer",
+          detail: typeof err === "string" ? err : "Check your Wi-Fi connection.",
+        });
+        setTrayStage("error");
+      });
+  }, [activatePhoneSession]);
+
+  const handleSendClipboardToPhone = useCallback(() => {
+    if (!isTauriEnv()) return;
+    suppressBlurUntilRef.current = Date.now() + 800;
+    void ipc
+      .startPhoneTransferClipboard()
+      .then((session) => {
+        activatePhoneSession(session);
+      })
+      .catch((err) => {
+        setTrayError({
+          kind: "phone_transfer",
+          headline: "Nothing to send",
+          detail:
+            typeof err === "string"
+              ? err
+              : "Copy a link or text snippet first.",
+        });
+        setTrayStage("error");
+      });
+  }, [activatePhoneSession]);
+
+  const handleSnip = useCallback(() => {
+    if (!isTauriEnv()) return;
+    stopTrayTimers();
+    stopPhoneTransferQuiet();
+    setMenuOpen(false);
+    setEditingPosition(false);
+    // Keep pill from collapsing while native Win32 capture overlay owns focus.
+    suppressBlurUntilRef.current = Date.now() + 60_000;
+
+    void ipc
+      .startScreenSnip()
+      .then((res) => {
+        suppressBlurUntilRef.current = Date.now() + 1200;
+        if (res.cancelled) {
+          return;
+        }
+        if (!res.ok || !res.path || !res.name) {
+          setTrayError({
+            kind: "snip_failed",
+            headline: "Couldn't capture screen",
+            detail: res.error ?? "Try dragging a region again.",
+          });
+          setActiveSlide("tray");
+          setTrayStage("error");
+          setExpanded(true);
+          return;
+        }
+
+        const item: TrayFileItem = {
+          id: `snip-${Date.now()}`,
+          path: res.path,
+          name: res.name,
+          sizeBytes: res.sizeBytes,
+          mimeType: "image/png",
+          exists: true,
+          addedAt: Math.floor(Date.now() / 1000),
+        };
+        setConvertBanner(null);
+        setSnipBanner(
+          res.copiedToClipboard
+            ? `Copied to clipboard · ${res.width} × ${res.height}`
+            : `Saved · ${res.width} × ${res.height}`,
+        );
+        setTrayError(null);
+        setStagedFiles([item]);
+        setDragFileCount(1);
+        setActiveSlide("tray");
+        setTrayStage("gulping");
+        setExpanded(true);
+        triggerBounce();
+
+        trayRunIdRef.current += 1;
+        const runId = trayRunIdRef.current;
+        trayStageTimerRef.current = window.setTimeout(() => {
+          if (trayRunIdRef.current !== runId) return;
+          setTrayStage("ready");
+          triggerBounce();
+          triggerReaction("happy");
+        }, 420);
+      })
+      .catch((err) => {
+        suppressBlurUntilRef.current = Date.now() + 800;
+        setTrayError({
+          kind: "snip_failed",
+          headline: "Couldn't capture screen",
+          detail: typeof err === "string" ? err : "Capture failed.",
+        });
+        setActiveSlide("tray");
+        setTrayStage("error");
+        setExpanded(true);
+      });
+  }, [stopTrayTimers, stopPhoneTransferQuiet, triggerBounce, triggerReaction]);
+
+  const handleConvertFiles = useCallback(
+    (files: TrayFileItem[], action: string, progressLabel: string) => {
+      if (files.length === 0 || !isTauriEnv()) return;
+
+      stopTrayTimers();
+      trayRunIdRef.current += 1;
+      const runId = trayRunIdRef.current;
+
+      setTrayError(null);
+      setSnipBanner(null);
+      setConvertBanner(null);
+      setTrayProgressPopped(false);
+      setTrayProgressPct(6);
+      setTrayProgressLabel(progressLabel);
+      trayBackendPctRef.current = 12;
+      setTrayStage("processing");
+
+      const convPromise = ipc
+        .convertTrayFiles(
+          files.map((f) => f.path),
+          action,
+        )
+        .catch((err) => ({
+          ok: false,
+          outputFile: null,
+          inputBytes: files.reduce((s, f) => s + f.sizeBytes, 0),
+          outputBytes: 0,
+          savedBytes: 0,
+          savedPercent: 0,
+          summary: "",
+          error: typeof err === "string" ? err : "Conversion failed.",
+        }));
+
+      let resolved: Awaited<ReturnType<typeof ipc.convertTrayFiles>> | null = null;
+      void convPromise.then((res) => {
+        resolved = res;
+        if (res.ok) trayBackendPctRef.current = 100;
+      });
+
+      const startAt = performance.now();
+      let displayPct = 6;
+
+      const tick = (now: number) => {
+        if (trayRunIdRef.current !== runId) return;
+        const elapsed = now - startAt;
+        const target = resolved?.ok
+          ? 100
+          : Math.min(94, Math.max(displayPct, trayBackendPctRef.current));
+        displayPct += (target - displayPct) * (resolved?.ok ? 0.25 : 0.14);
+        if (Math.abs(target - displayPct) < 0.4) displayPct = target;
+        setTrayProgressPct(Math.min(100, displayPct));
+
+        if (resolved !== null) {
+          if (!resolved.ok || !resolved.outputFile) {
+            setTrayError({
+              kind: "convert_failed",
+              headline: "Couldn't convert file",
+              detail: resolved.error ?? "Unsupported or corrupted input.",
+            });
+            setTrayStage("error");
+            return;
+          }
+
+          if (displayPct >= 99.0 && elapsed >= 450) {
+            const outFile = resolved.outputFile;
+            const summary = resolved.summary;
+            const inB = resolved.inputBytes;
+            const outB = resolved.outputBytes;
+            const pct = resolved.savedPercent;
+
+            setTrayProgressPct(100);
+            setTrayProgressPopped(true);
+            setStagedFiles([outFile]);
+            setConvertBanner({
+              summary,
+              inputBytes: inB,
+              outputBytes: outB,
+              savedPercent: pct,
+              outputPath: outFile.path,
+              savedToDesktop: false,
+            });
+            trayStageTimerRef.current = window.setTimeout(() => {
+              if (trayRunIdRef.current !== runId) return;
+              setTrayProgressPopped(false);
+              setTrayStage("ready");
+              triggerBounce();
+              triggerReaction("happy");
+            }, 440);
+            return;
+          }
+        }
+
+        trayRafRef.current = requestAnimationFrame(tick);
+      };
+
+      trayRafRef.current = requestAnimationFrame(tick);
+    },
+    [stopTrayTimers, triggerBounce, triggerReaction],
+  );
+
+  const handleSaveToDesktop = useCallback((path: string) => {
+    if (!isTauriEnv()) return;
+    void ipc
+      .saveFileToDesktop(path)
+      .then(() => {
+        setConvertBanner((prev) =>
+          prev && prev.outputPath === path ? { ...prev, savedToDesktop: true } : prev,
+        );
+        triggerBounce();
+      })
+      .catch((err) => {
+        setTrayError({
+          kind: "convert_failed",
+          headline: "Couldn't save to Desktop",
+          detail: typeof err === "string" ? err : "Check folder permissions.",
+        });
+        setTrayStage("error");
+      });
+  }, [triggerBounce]);
+
+  const handleClosePhoneTransfer = useCallback(() => {
+    stopPhoneTransferQuiet();
+    setTrayStage(stagedFilesRef.current.length > 0 ? "ready" : "empty");
+  }, [stopPhoneTransferQuiet]);
+
+  const handleReminderDoneFromPeek = useCallback(
+    (id: string) => {
+      triggerBounce();
+      triggerReaction("happy");
+      setPeekHappyHold(true);
+      window.clearTimeout(peekHappyTimerRef.current);
+      peekHappyTimerRef.current = window.setTimeout(() => {
+        setPeekHappyHold(false);
+      }, 780);
+      reminders.completeFromPeek(id);
+    },
+    [reminders, triggerBounce, triggerReaction],
+  );
+
   const collapse = useCallback(() => {
     window.clearTimeout(sentAutoCollapseTimerRef.current);
     sentAutoCollapseTimerRef.current = undefined;
@@ -1010,28 +1625,36 @@ export function Island() {
     if (trayStageRef.current === "sent" || trayStageRef.current === "hover") {
       setTrayStage(stagedFilesRef.current.length > 0 ? "ready" : "empty");
     }
+    if (trayStageRef.current === "phone_qr" && phoneStatusRef.current === "expired") {
+      stopPhoneTransferQuiet();
+      setTrayStage(stagedFilesRef.current.length > 0 ? "ready" : "empty");
+    }
     if (isTauriEnv()) {
       void ipc.setDragActive(false);
       void ipc.setPillMode(
-        isMediaInlinePill
-          ? "media_pill"
-          : pillActiveVisible || focus.lockedIn
-            ? "active_pill"
-            : "idle",
+        isReminderPeek || isUpdatePeek
+          ? "reminder_pill"
+          : isMediaInlinePill
+            ? "media_pill"
+            : pillActiveVisible || focus.lockedIn
+              ? "active_pill"
+              : effectiveCollapsedWidget === "next_event"
+                ? "widget_event_pill"
+                : showMicroWidget
+                  ? "widget_pill"
+                  : "idle",
       );
     }
-  }, [isMediaInlinePill, pillActiveVisible, focus.lockedIn]);
-
-  const stopTrayTimers = useCallback(() => {
-    window.clearTimeout(trayStageTimerRef.current);
-    trayStageTimerRef.current = undefined;
-    window.clearTimeout(sentAutoCollapseTimerRef.current);
-    sentAutoCollapseTimerRef.current = undefined;
-    if (trayRafRef.current !== undefined) {
-      cancelAnimationFrame(trayRafRef.current);
-      trayRafRef.current = undefined;
-    }
-  }, []);
+  }, [
+    isReminderPeek,
+    isUpdatePeek,
+    isMediaInlinePill,
+    pillActiveVisible,
+    focus.lockedIn,
+    effectiveCollapsedWidget,
+    showMicroWidget,
+    stopPhoneTransferQuiet,
+  ]);
 
   const handleDroppedPaths = useCallback(
     (paths: string[]) => {
@@ -1051,6 +1674,8 @@ export function Island() {
 
       setDragFileCount(paths.length);
       setTrayError(null);
+      setConvertBanner(null);
+      setSnipBanner(null);
       setTrayProgressPopped(false);
       setTrayProgressPct(0);
       setTrayProgressLabel(label);
@@ -1256,6 +1881,8 @@ export function Island() {
       return;
     }
     setTrayError(null);
+    setConvertBanner(null);
+    setSnipBanner(null);
     setStagedFiles([]);
     setTrayStage("empty");
     triggerBounce();
@@ -1268,12 +1895,15 @@ export function Island() {
 
   const handleDismissStaged = useCallback(() => {
     stopTrayTimers();
+    stopPhoneTransferQuiet();
     trayRunIdRef.current += 1;
     setTrayError(null);
+    setConvertBanner(null);
+    setSnipBanner(null);
     setTrayProgressPopped(false);
     setStagedFiles([]);
     setTrayStage("empty");
-  }, [stopTrayTimers]);
+  }, [stopTrayTimers, stopPhoneTransferQuiet]);
 
   const handleOpenDraftAgain = useCallback(() => {
     window.clearTimeout(sentAutoCollapseTimerRef.current);
@@ -1324,6 +1954,21 @@ export function Island() {
       setKeptFiles([]);
     }
   }, [demoMode]);
+
+  const expandRef = useRef(expand);
+  expandRef.current = expand;
+  const collapseRef = useRef(collapse);
+  collapseRef.current = collapse;
+  const handleSnipRef = useRef(handleSnip);
+  handleSnipRef.current = handleSnip;
+  const handleSendClipboardRef = useRef(handleSendClipboardToPhone);
+  handleSendClipboardRef.current = handleSendClipboardToPhone;
+  const focusLockedInRef = useRef(focus.lockedIn);
+  focusLockedInRef.current = focus.lockedIn;
+  const focusStartRef = useRef(focus.startLockIn);
+  focusStartRef.current = focus.startLockIn;
+  const focusTogglePauseRef = useRef(focus.togglePause);
+  focusTogglePauseRef.current = focus.togglePause;
 
   // Bind Tauri native events (including WebView2 OS file drag-and-drop).
   useEffect(() => {
@@ -1383,14 +2028,20 @@ export function Island() {
                 : vA === "middle"
                   ? window.innerHeight / 2
                   : window.innerHeight - ISLAND_GEOMETRY.padBottom - ISLAND_GEOMETRY.panelHeight / 2;
+            const dx = lx - cardCx;
+            const dy = ly - cardCy;
+            const dist = Math.hypot(dx, dy);
+            const prox = Math.max(0, Math.min(1, 1 - dist / 260));
+            setDragProximity(prox);
             setLook({
-              x: Math.max(-1, Math.min(1, (lx - cardCx) / 240)),
-              y: Math.max(-1, Math.min(1, (ly - cardCy) / 140)),
+              x: Math.max(-1, Math.min(1, dx / 220)),
+              y: Math.max(-1, Math.min(1, dy / 130)),
             });
           } else if (payload.type === "drop") {
             window.clearTimeout(dragLeaveTimerRef.current);
             dragLeaveTimerRef.current = undefined;
             dragActiveRef.current = false;
+            setDragProximity(0);
             void ipc.setDragActive(false);
             void ipc.setPillMode("expanded");
             handleDroppedPaths(payload.paths);
@@ -1399,6 +2050,7 @@ export function Island() {
             dragLeaveTimerRef.current = window.setTimeout(() => {
               if (!dragActiveRef.current) return;
               dragActiveRef.current = false;
+              setDragProximity(0);
               void ipc.setDragActive(false);
               if (!expandedBeforeDragRef.current) {
                 setExpanded(false);
@@ -1416,6 +2068,21 @@ export function Island() {
           const { phase, percent } = event.payload;
           if (phase === "stage" || phase === "upload") {
             trayBackendPctRef.current = Math.max(trayBackendPctRef.current, percent);
+          }
+        }),
+      );
+      unlisteners.push(
+        await listen<PhoneTransferStatusPayload>("phone_transfer_status", (event) => {
+          const payload = event.payload;
+          const active = phoneSessionRef.current;
+          if (!active || payload.sessionId !== active.sessionId) return;
+          setPhoneStatus(payload.state);
+          setPhoneStatusMessage(payload.message);
+          if (payload.state === "completed") {
+            triggerBounce();
+            triggerReaction("happy");
+          } else if (payload.state === "expired") {
+            setPhoneRemainingSecs(0);
           }
         }),
       );
@@ -1466,14 +2133,17 @@ export function Island() {
           if (activeSlideRef.current === "calendar" && !agendaConnectedRef.current) {
             return;
           }
-          // Keep Tray open during drag hover, swallow, upload, or Brave confirmation beat.
+          // Keep Tray open during drag hover, swallow, upload, active QR transfer, or Brave confirmation beat.
           if (
             activeSlideRef.current === "tray" &&
             (trayStageRef.current === "hover" ||
               trayStageRef.current === "gulping" ||
               trayStageRef.current === "processing" ||
               trayStageRef.current === "uploading" ||
-              trayStageRef.current === "sent")
+              trayStageRef.current === "sent" ||
+              (trayStageRef.current === "phone_qr" &&
+                (phoneStatusRef.current === "ready" ||
+                  phoneStatusRef.current === "connected")))
           ) {
             return;
           }
@@ -1485,6 +2155,70 @@ export function Island() {
           setEditingPosition(false);
           setMenuOpen(false);
           setExpanded(false);
+        }),
+      );
+      unlisteners.push(
+        await listen<boolean>("island-fullscreen-changed", (event) => {
+          const isFs = Boolean(event.payload);
+          fullscreenHiddenRef.current = isFs;
+          setFullscreenHidden(isFs);
+          if (!isFs) {
+            setWidgetNowMs(Date.now());
+          }
+        }),
+      );
+      unlisteners.push(
+        await listen<HotkeysStatus>("hotkeys-status-changed", (event) => {
+          setHotkeysStatus(event.payload);
+        }),
+      );
+      unlisteners.push(
+        await listen<UpdaterStatus>("updater-status", (event) => {
+          setUpdaterStatus(event.payload);
+        }),
+      );
+      unlisteners.push(
+        await listen<UpdaterProgressPayload>("updater-progress", (event) => {
+          const prog = event.payload;
+          setUpdaterStatus((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  state:
+                    prog.phase === "launching"
+                      ? "installing"
+                      : prog.phase === "verifying"
+                        ? "verifying"
+                        : "downloading",
+                  progressPercent: prog.percent,
+                  statusMessage: prog.message,
+                }
+              : prev,
+          );
+        }),
+      );
+      unlisteners.push(
+        await listen<HotkeyActionId>("hotkey-action", (event) => {
+          const action = event.payload;
+          if (action === "toggle_pill") {
+            if (expandedRef.current) {
+              collapseRef.current();
+            } else {
+              expandRef.current();
+            }
+          } else if (action === "snip_tray") {
+            handleSnipRef.current();
+          } else if (action === "send_phone") {
+            handleSendClipboardRef.current();
+          } else if (action === "toggle_lockin") {
+            if (!focusLockedInRef.current) {
+              focusStartRef.current();
+            } else {
+              focusTogglePauseRef.current();
+            }
+            triggerBounce();
+            triggerReaction("happy");
+          }
         }),
       );
       unlisteners.push(
@@ -1517,6 +2251,38 @@ export function Island() {
           }
           refreshPillBackdrop(true);
           if (expandedRef.current) refreshBackdrop(true);
+        }),
+      );
+      unlisteners.push(
+        await listen<PowerStatus>("power-status-changed", (event) => {
+          const ps = event.payload;
+          setPowerStatus(ps);
+          if (ps.justPluggedIn) {
+            setPluggedInPulse(true);
+            triggerBounce();
+            triggerReaction("happy");
+            window.clearTimeout(pluggedInTimerRef.current);
+            pluggedInTimerRef.current = window.setTimeout(() => {
+              setPluggedInPulse(false);
+            }, 2200);
+          }
+        }),
+      );
+      unlisteners.push(
+        await listen<boolean>("system-idle-changed", (event) => {
+          const isIdle = event.payload;
+          window.clearTimeout(drowsyTimerRef.current);
+          if (isIdle && idleSleepEnabledRef.current) {
+            setSleepPhase("drowsy");
+            drowsyTimerRef.current = window.setTimeout(() => {
+              if (idleSleepEnabledRef.current) {
+                setSleepPhase("asleep");
+              }
+            }, 1800);
+          } else if (!isIdle && sleepPhaseRef.current !== "awake") {
+            setSleepPhase("awake");
+            setWakeKey((k) => k + 1);
+          }
         }),
       );
       unlisteners.push(
@@ -1563,10 +2329,47 @@ export function Island() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [expanded, menuOpen, editingPosition, collapse]);
 
-  // Pointer tracking for eyes.
+  // Wake immediately when idle sleep is toggled off.
+  useEffect(() => {
+    if (!preferences.idleSleepEnabled && sleepPhase !== "awake") {
+      window.clearTimeout(drowsyTimerRef.current);
+      setSleepPhase("awake");
+    }
+  }, [preferences.idleSleepEnabled, sleepPhase]);
+
+  // Pure in-memory 8x8 offscreen canvas album-art accent extraction (zero disk I/O, zero APIs).
+  useEffect(() => {
+    if (
+      !preferences.adaptiveAlbumGlow ||
+      !media.thumbnailBase64 ||
+      (!media.isPlaying && !activity.isPlaying)
+    ) {
+      setAlbumAccent(null);
+      return;
+    }
+    let cancelled = false;
+    void extractAlbumAccent(media.thumbnailBase64).then((accent) => {
+      if (!cancelled) setAlbumAccent(accent);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    preferences.adaptiveAlbumGlow,
+    media.thumbnailBase64,
+    media.isPlaying,
+    activity.isPlaying,
+  ]);
+
+  // Pointer tracking for eyes + zero-re-render CSS var update for cursor-tracking rim sheen.
   const handleContainerPointerMove = (e: PointerEvent<HTMLDivElement>) => {
     const el = containerRef.current;
     if (!el) return;
+    if (sleepPhaseRef.current !== "awake") {
+      window.clearTimeout(drowsyTimerRef.current);
+      setSleepPhase("awake");
+      setWakeKey((k) => k + 1);
+    }
     const rect = el.getBoundingClientRect();
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
@@ -1574,10 +2377,15 @@ export function Island() {
       x: Math.max(-1, Math.min(1, (e.clientX - cx) / (rect.width * 0.45))),
       y: Math.max(-1, Math.min(1, (e.clientY - cy) / (rect.height * 0.55))),
     });
+    if (preferences.cursorSheenEnabled && sheenRef.current) {
+      sheenRef.current.style.setProperty("--sheen-x", `${e.clientX - rect.left}px`);
+      sheenRef.current.style.setProperty("--sheen-y", `${e.clientY - rect.top}px`);
+    }
   };
 
   const handleContainerPointerLeave = () => {
     setPillHovered(false);
+    setPanelHovered(false);
     setLook({ x: 0, y: 0 });
   };
 
@@ -1822,8 +2630,19 @@ export function Island() {
   }, []);
 
   // Audio handlers
+  const triggerVolumeReact = useCallback(() => {
+    setVolumeReactActive(true);
+    window.clearTimeout(volumeReactTimerRef.current);
+    volumeReactTimerRef.current = window.setTimeout(() => {
+      if (!volDraggingRef.current) {
+        setVolumeReactActive(false);
+      }
+    }, 1100);
+  }, []);
+
   const handleSetVolume = (percent: number) => {
     const clamped = Math.max(0, Math.min(150, Math.round(percent)));
+    triggerVolumeReact();
     setAudio((prev) => {
       const effective = clamped > 100 && !prev.boostAvailable ? 100 : clamped;
       return {
@@ -1843,6 +2662,7 @@ export function Island() {
   };
 
   const handleToggleMute = () => {
+    triggerVolumeReact();
     setAudio((prev) => ({ ...prev, muted: !prev.muted }));
     if (isTauriEnv()) {
       void ipc.toggleMute().then(setAudio);
@@ -1918,6 +2738,16 @@ export function Island() {
       workspaceTool: nextTool,
       customToolName: patch.customToolName ?? preferences.customToolName,
       customToolTarget: patch.customToolTarget ?? preferences.customToolTarget,
+      glassPreset: patch.glassPreset ?? preferences.glassPreset,
+      blurStrength: patch.blurStrength ?? preferences.blurStrength,
+      glassOpacity: patch.glassOpacity ?? preferences.glassOpacity,
+      cursorSheenEnabled: patch.cursorSheenEnabled ?? preferences.cursorSheenEnabled,
+      adaptiveAlbumGlow: patch.adaptiveAlbumGlow ?? preferences.adaptiveAlbumGlow,
+      idleSleepEnabled: patch.idleSleepEnabled ?? preferences.idleSleepEnabled,
+      collapsedWidget: patch.collapsedWidget ?? preferences.collapsedWidget,
+      fullscreenAutoHide: patch.fullscreenAutoHide ?? preferences.fullscreenAutoHide,
+      autoCheckUpdates: patch.autoCheckUpdates ?? preferences.autoCheckUpdates,
+      hotkeys: patch.hotkeys ?? preferences.hotkeys,
     };
     setPreferences(merged);
     if (nextTool === "hidden" && activeSlide === "antigravity") {
@@ -1928,40 +2758,43 @@ export function Island() {
     }
 
     if (isTauriEnv() && !demoMode) {
-      const isTextOnlyEdit =
+      const isDebouncedEdit =
         "customAiName" in patch ||
         "customAiUrl" in patch ||
         "customToolName" in patch ||
-        "customToolTarget" in patch;
+        "customToolTarget" in patch ||
+        "blurStrength" in patch ||
+        "glassOpacity" in patch;
+
+      const payload = {
+        preferredBrowser: merged.preferredBrowser,
+        showAntigravityTab: merged.showAntigravityTab,
+        aiProvider: merged.aiProvider,
+        customAiName: merged.customAiName,
+        customAiUrl: merged.customAiUrl,
+        workspaceTool: merged.workspaceTool,
+        customToolName: merged.customToolName,
+        customToolTarget: merged.customToolTarget,
+        glassPreset: merged.glassPreset,
+        blurStrength: merged.blurStrength,
+        glassOpacity: merged.glassOpacity,
+        cursorSheenEnabled: merged.cursorSheenEnabled,
+        adaptiveAlbumGlow: merged.adaptiveAlbumGlow,
+        idleSleepEnabled: merged.idleSleepEnabled,
+        collapsedWidget: merged.collapsedWidget,
+        fullscreenAutoHide: merged.fullscreenAutoHide,
+        autoCheckUpdates: merged.autoCheckUpdates,
+        hotkeys: merged.hotkeys,
+      };
 
       window.clearTimeout(prefsSaveTimerRef.current);
-      if (isTextOnlyEdit) {
+      if (isDebouncedEdit) {
         prefsSaveTimerRef.current = window.setTimeout(() => {
-          void ipc
-            .setPreferences({
-              preferredBrowser: merged.preferredBrowser,
-              showAntigravityTab: merged.showAntigravityTab,
-              aiProvider: merged.aiProvider,
-              customAiName: merged.customAiName,
-              customAiUrl: merged.customAiUrl,
-              workspaceTool: merged.workspaceTool,
-              customToolName: merged.customToolName,
-              customToolTarget: merged.customToolTarget,
-            })
-            .catch(() => {});
-        }, 280);
+          void ipc.setPreferences(payload).catch(() => {});
+        }, 220);
       } else {
         void ipc
-          .setPreferences({
-            preferredBrowser: merged.preferredBrowser,
-            showAntigravityTab: merged.showAntigravityTab,
-            aiProvider: merged.aiProvider,
-            customAiName: merged.customAiName,
-            customAiUrl: merged.customAiUrl,
-            workspaceTool: merged.workspaceTool,
-            customToolName: merged.customToolName,
-            customToolTarget: merged.customToolTarget,
-          })
+          .setPreferences(payload)
           .then((saved) => {
             setPreferences(saved);
           })
@@ -2053,20 +2886,103 @@ export function Island() {
   );
 
   const isGlass = theme === "glass";
+  const glassSpec = GLASS_PRESETS[preferences.glassPreset] ?? GLASS_PRESETS.clear;
+  const glassFilter = `blur(${preferences.blurStrength}px) saturate(${glassSpec.saturate}%) brightness(${glassSpec.brightness})`;
+  const glassBgColor = `rgba(${glassSpec.baseRgb}, ${(preferences.glassOpacity / 100).toFixed(2)})`;
   const isAntigravityRim = antigravityRunning || activity.mode === "gemini";
 
-  const rim = rimStyleForState(isAntigravityRim, isGlass);
   const liveAudioActive = activity.audioActive || activity.isPlaying || audioPeak > 0.02;
+  const effectiveAlbumGlow =
+    preferences.adaptiveAlbumGlow &&
+    albumAccent !== null &&
+    (media.isPlaying || liveAudioActive);
+
+  const rim = rimStyleForState(isAntigravityRim, isGlass);
+  const effectiveRimBorder = pluggedInPulse
+    ? "rgba(52, 211, 153, 0.62)"
+    : isAntigravityRim
+      ? rim.border
+      : effectiveAlbumGlow && albumAccent
+        ? albumAccent.rimCss
+        : isGlass
+          ? glassSpec.rimBorder
+          : rim.border;
+  const effectiveOuterGlow = pluggedInPulse
+    ? "0 0 22px rgba(52, 211, 153, 0.34), 0 0 10px rgba(16, 185, 129, 0.22)"
+    : isAntigravityRim
+      ? rim.outerGlow
+      : effectiveAlbumGlow && albumAccent
+        ? `0 0 20px ${albumAccent.haloCss}, inset 0 0 18px ${albumAccent.haloCss}`
+        : rim.outerGlow;
+
+  const isLowBattery =
+    powerStatus.hasBattery &&
+    !powerStatus.onAc &&
+    typeof powerStatus.batteryPercent === "number" &&
+    powerStatus.batteryPercent < 20;
+  const volumeBoostActive =
+    (volDragging || volumeReactActive || volPopoverOpen) &&
+    !audio.muted &&
+    audio.volumePercent > 100 &&
+    audio.boostAvailable;
+  const volumeMutedActive =
+    (volDragging || volumeReactActive || volPopoverOpen) &&
+    (audio.muted || audio.volumePercent === 0);
+
+  const handleCheckForUpdates = useCallback(() => {
+    if (!isTauriEnv() || demoMode) return;
+    void ipc
+      .checkForUpdates(true)
+      .then(setUpdaterStatus)
+      .catch(() => {});
+  }, [demoMode]);
+
+  const handleInstallUpdate = useCallback(() => {
+    if (!isTauriEnv() || demoMode) return;
+    triggerBounce();
+    void ipc.installAvailableUpdate().catch(() => {});
+  }, [demoMode, triggerBounce]);
+
+  const handleDismissUpdatePeek = useCallback(() => {
+    if (!isTauriEnv() || demoMode) {
+      setUpdaterStatus((prev) => (prev ? { ...prev, peekVisible: false } : prev));
+      return;
+    }
+    void ipc
+      .dismissUpdatePeek()
+      .then(setUpdaterStatus)
+      .catch(() => {});
+  }, [demoMode]);
+
+  const handleSkipUpdate = useCallback(
+    (version: string) => {
+      if (!isTauriEnv() || demoMode) {
+        setUpdaterStatus((prev) => (prev ? { ...prev, peekVisible: false } : prev));
+        return;
+      }
+      void ipc
+        .skipUpdateVersion(version)
+        .then(setUpdaterStatus)
+        .catch(() => {});
+    },
+    [demoMode],
+  );
 
   const targetWidth = expanded
     ? isCalendarExpanded
       ? ISLAND_GEOMETRY.calendarPanelWidth
       : ISLAND_GEOMETRY.panelWidth
-    : isMediaInlinePill
-      ? ISLAND_GEOMETRY.mediaPillWidth
-      : showActiveCapsule
-        ? ISLAND_GEOMETRY.activePillWidth
-        : ISLAND_GEOMETRY.idlePillWidth;
+    : isReminderPeek || isUpdatePeek
+      ? ISLAND_GEOMETRY.reminderPillWidth
+      : isMediaInlinePill
+        ? ISLAND_GEOMETRY.mediaPillWidth
+        : showActiveCapsule
+          ? ISLAND_GEOMETRY.activePillWidth
+          : effectiveCollapsedWidget === "next_event"
+            ? ISLAND_GEOMETRY.widgetEventPillWidth
+            : showMicroWidget
+              ? ISLAND_GEOMETRY.widgetPillWidth
+              : ISLAND_GEOMETRY.idlePillWidth;
   const targetHeight = expanded
     ? isCalendarExpanded
       ? ISLAND_GEOMETRY.calendarPanelHeight
@@ -2074,10 +2990,10 @@ export function Island() {
     : ISLAND_GEOMETRY.pillHeight;
   const targetRadius = expanded ? 28 : 20;
 
-  // Low-tone clear color-neutral frosted glass bevel with subtle top specular cast.
+  // Low-tone frosted glass bevel with subtle top specular cast & optional charge / album glow.
   const containerShadow = isGlass
-    ? `inset 0 1px 0 rgba(255,255,255,0.08), inset 0 -1px 0 rgba(255,255,255,0.06), ${rim.outerGlow}, 0 12px 32px rgba(0,0,0,0.32), 0 3px 10px rgba(0,0,0,0.22)`
-    : `inset 0 1px 0 rgba(255,255,255,0.08), ${rim.outerGlow}, 0 16px 40px rgba(0,0,0,0.65)`;
+    ? `inset 0 1px 0 rgba(255,255,255,${preferences.glassPreset === "frosted" ? "0.16" : "0.08"}), inset 0 -1px 0 rgba(255,255,255,0.06), ${effectiveOuterGlow}, 0 12px 32px rgba(0,0,0,0.32), 0 3px 10px rgba(0,0,0,0.22)`
+    : `inset 0 1px 0 rgba(255,255,255,0.08), ${effectiveOuterGlow}, 0 16px 40px rgba(0,0,0,0.65)`;
 
   const maxVolPct = audio.boostAvailable ? 150 : 100;
   const setVolumeFromVerticalPointer = (clientY: number) => {
@@ -2168,7 +3084,7 @@ export function Island() {
     height: ISLAND_GEOMETRY.windowHeight,
     maxWidth: "none",
     objectFit: "fill",
-    filter: "blur(10px) saturate(145%) brightness(0.84)",
+    filter: glassFilter,
     pointerEvents: "none",
   };
 
@@ -2193,7 +3109,7 @@ export function Island() {
     height: ISLAND_GEOMETRY.pillBackdropStripHeight,
     maxWidth: "none",
     objectFit: "cover",
-    filter: "blur(10px) saturate(145%) brightness(0.84)",
+    filter: glassFilter,
     pointerEvents: "none",
   };
 
@@ -2267,9 +3183,9 @@ export function Island() {
                 ...volVertStyle,
                 width: VOL_POPOVER_WIDTH,
                 height: VOL_POPOVER_HEIGHT,
-                border: `1px solid ${rim.border}`,
+                border: `1px solid ${effectiveRimBorder}`,
                 backgroundColor: isGlass
-                  ? "rgba(24, 26, 30, 0.36)"
+                  ? glassBgColor
                   : "rgba(9, 10, 12, 0.92)",
                 boxShadow: containerShadow,
                 zIndex: 40,
@@ -2304,7 +3220,7 @@ export function Island() {
                     width: "100%",
                     height: "100%",
                     objectFit: "cover",
-                    filter: "blur(10px) saturate(145%) brightness(0.84)",
+                    filter: glassFilter,
                     transform: "scale(1.16)",
                     pointerEvents: "none",
                   }}
@@ -2315,8 +3231,7 @@ export function Island() {
                 <div
                   className="pointer-events-none absolute inset-0"
                   style={{
-                    background:
-                      "linear-gradient(180deg, rgba(255,255,255,0.12) 0%, rgba(255,255,255,0.03) 45%, rgba(16,18,22,0.16) 100%)",
+                    background: glassSpec.washGradient,
                   }}
                 />
               )}
@@ -2432,16 +3347,27 @@ export function Island() {
           whileTap={
             !expanded
               ? {
-                  scale: 0.97,
+                  scale: 0.975,
                   transition: SPRING_HOVER,
                 }
               : undefined
           }
           transition={SPRING_MORPH}
-          onMouseEnter={() => {
+          onPointerEnter={(e) => {
+            setPanelHovered(true);
             if (!expanded) {
               setPillHovered(true);
               if (isTauriEnv()) void ipc.setMemoryUsageLow(false);
+            }
+            const el = containerRef.current;
+            if (el && preferences.cursorSheenEnabled) {
+              const rect = el.getBoundingClientRect();
+              requestAnimationFrame(() => {
+                if (sheenRef.current) {
+                  sheenRef.current.style.setProperty("--sheen-x", `${e.clientX - rect.left}px`);
+                  sheenRef.current.style.setProperty("--sheen-y", `${e.clientY - rect.top}px`);
+                }
+              });
             }
           }}
           onPointerMove={handleContainerPointerMove}
@@ -2449,16 +3375,16 @@ export function Island() {
           style={{
             position: "absolute",
             ...containerPosStyle,
-            border: `1px solid ${rim.border}`,
+            border: `1px solid ${effectiveRimBorder}`,
             boxShadow: containerShadow,
             backgroundColor: isGlass
-              ? "rgba(24, 26, 30, 0.34)"
+              ? glassBgColor
               : "rgba(9, 10, 12, 0.92)",
-            transition: "border-color 280ms ease, box-shadow 280ms ease",
+            transition: "border-color 280ms ease, box-shadow 280ms ease, background-color 240ms ease",
           }}
           className="relative overflow-hidden"
         >
-          {/* ================= FINISH 1: PURE CLEAR COLOR-NEUTRAL FROSTED GLASS ================= */}
+          {/* ================= FINISH 1: FROSTED GLASS PRESETS ================= */}
           {isGlass && (
             <>
               {/* Fixed-coordinate frosted backdrop: reveals/masks continuously as the pill stretches
@@ -2481,12 +3407,12 @@ export function Island() {
                 />
               ) : null}
 
-              {/* Subtle neutral glass frost wash (zero purple tint, zero dark center cloud) */}
+              {/* Preset-tuned neutral/smoked/frosted glass wash */}
               <div
                 className="pointer-events-none absolute inset-0"
                 style={{
-                  background:
-                    "linear-gradient(180deg, rgba(255,255,255,0.12) 0%, rgba(255,255,255,0.03) 38%, rgba(16,18,22,0.16) 100%)",
+                  background: glassSpec.washGradient,
+                  transition: "background 260ms ease",
                 }}
               />
 
@@ -2496,7 +3422,7 @@ export function Island() {
                 style={{
                   backgroundImage: NOISE_SVG_DATA_URL,
                   backgroundSize: "120px 120px",
-                  opacity: 0.022,
+                  opacity: preferences.glassPreset === "frosted" ? 0.036 : 0.022,
                 }}
               />
 
@@ -2504,12 +3430,50 @@ export function Island() {
               <div
                 className="pointer-events-none absolute inset-x-5 top-0 h-[1px]"
                 style={{
-                  background: isAntigravityRim
-                    ? "linear-gradient(90deg, transparent 0%, rgba(96,165,250,0.34) 28%, rgba(167,139,250,0.34) 50%, rgba(244,114,182,0.30) 72%, rgba(56,189,248,0.30) 88%, transparent 100%)"
-                    : "linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.22) 50%, transparent 100%)",
+                  background: pluggedInPulse
+                    ? "linear-gradient(90deg, transparent 0%, rgba(52,211,153,0.65) 50%, transparent 100%)"
+                    : isAntigravityRim
+                      ? "linear-gradient(90deg, transparent 0%, rgba(96,165,250,0.34) 28%, rgba(167,139,250,0.34) 50%, rgba(244,114,182,0.30) 72%, rgba(56,189,248,0.30) 88%, transparent 100%)"
+                      : glassSpec.topHighlight,
                 }}
               />
             </>
+          )}
+
+          {/* Cursor-Tracking Specular Rim Sheen (mounted ONLY while hovered; zero idle layers/work) */}
+          {preferences.cursorSheenEnabled && (panelHovered || pillHovered) && (
+            <div
+              ref={sheenRef}
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-20"
+              style={{
+                borderRadius: targetRadius,
+                padding: 1,
+                background:
+                  "radial-gradient(125px circle at var(--sheen-x, 50%) var(--sheen-y, 50%), rgba(255,255,255,0.62) 0%, rgba(255,255,255,0.14) 38%, transparent 72%)",
+                WebkitMask:
+                  "linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)",
+                WebkitMaskComposite: "xor",
+                maskComposite: "exclude",
+              }}
+            />
+          )}
+
+          {/* Whisper-thin inner rim sheen tinted to album art while music plays */}
+          {effectiveAlbumGlow && albumAccent && !isAntigravityRim && !pluggedInPulse && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-10 transition-opacity duration-500"
+              style={{
+                borderRadius: targetRadius,
+                padding: 1,
+                background: `linear-gradient(135deg, ${albumAccent.rimCss} 0%, transparent 45%, ${albumAccent.haloCss} 100%)`,
+                WebkitMask:
+                  "linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)",
+                WebkitMaskComposite: "xor",
+                maskComposite: "exclude",
+              }}
+            />
           )}
 
           {/* Subtle, low-tone Gemini rainbow edge shine when Gemini / Antigravity is active */}
@@ -2563,29 +3527,74 @@ export function Island() {
                   }}
                   className="absolute inset-0 h-full w-full cursor-pointer overflow-hidden"
                 >
-                  {/* Expressive eyes smoothly glide between centered idle (x=40) and pinned left (x=14) */}
+                  {/* Expressive eyes smoothly glide between centered idle (x=40), micro-widget (x=16), and pinned left (x=14) */}
                   <motion.div
                     initial={false}
-                    animate={{ x: showActiveCapsule ? 14 : 40 }}
+                    animate={{ x: showActiveCapsule ? 14 : showMicroWidget ? 16 : 40 }}
                     transition={SPRING_MORPH}
                     className="pointer-events-none absolute inset-y-0 left-0 flex items-center justify-center"
                   >
+                    {effectiveAlbumGlow && albumAccent && (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute -inset-3 rounded-full"
+                        style={{
+                          background: `radial-gradient(circle, ${albumAccent.haloCss} 0%, transparent 70%)`,
+                          filter: "blur(6px)",
+                        }}
+                      />
+                    )}
                     <CompanionEyes
                       variant={showActiveCapsule ? "active" : "idle"}
                       hovered={pillHovered}
-                      lookX={look.x}
-                      lookY={look.y}
+                      lookX={isReminderPeek || isUpdatePeek ? 0.78 : look.x}
+                      lookY={isReminderPeek || isUpdatePeek ? -0.08 : look.y}
                       audioPeak={audioPeak}
                       audioActive={
                         !focus.lockedIn &&
+                        !isReminderPeek &&
+                        !isUpdatePeek &&
                         (displayedActivity.mode === "media" || liveAudioActive)
                       }
+                      volumeBoostActive={volumeBoostActive}
+                      volumeMutedActive={volumeMutedActive}
                       focused={focus.lockedIn && !focus.paused}
-                      thinking={antigravityRunning}
+                      thinking={antigravityRunning && !isReminderPeek && !isUpdatePeek}
                       nudgeCue={focus.activeNudge !== null}
+                      reminderPeek={isReminderPeek || isUpdatePeek}
+                      pluggedInPulse={pluggedInPulse}
+                      lowBattery={isLowBattery}
+                      sleepPhase={sleepPhase}
+                      wakeKey={wakeKey}
+                      expressionOverride={peekHappyHold ? "happy" : undefined}
+                      disableBlink={peekHappyHold}
+                      paused={fullscreenHidden}
                       reaction={reaction}
                     />
                   </motion.div>
+
+                  {/* Whisper-quiet idle micro-widget (crossfades smoothly out when higher-priority states take over) */}
+                  <AnimatePresence initial={false}>
+                    {showMicroWidget && (
+                      <motion.div
+                        key={`micro-widget-${effectiveCollapsedWidget}`}
+                        initial={{ opacity: 0, x: -4 }}
+                        animate={{ opacity: 1, x: 0 }}
+                        exit={{ opacity: 0, x: -4 }}
+                        transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                        className="pointer-events-none absolute inset-y-0 left-0 right-0 flex items-center justify-center pl-[58px] pr-3.5"
+                      >
+                        <CollapsedMicroWidget
+                          mode={effectiveCollapsedWidget}
+                          weather={weather}
+                          weatherConfig={weatherConfig}
+                          agenda={agenda}
+                          powerStatus={powerStatus}
+                          nowMs={widgetNowMs}
+                        />
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
 
                   {/* Inner active / media controls fade & slide gently inside the clipped pill mask */}
                   <AnimatePresence initial={false}>
@@ -2598,8 +3607,148 @@ export function Island() {
                         transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
                         className="absolute inset-y-0 left-0 right-0 flex min-w-0 items-center justify-between gap-2.5 pl-[56px] pr-3.5"
                       >
-                        {focus.lockedIn && focus.activeNudge ? (
-                          <>
+                        <AnimatePresence mode="wait" initial={false}>
+                        {isUpdatePeek && updaterStatus?.availableVersion ? (
+                          <motion.div
+                            key="pill-update-peek"
+                            initial={{ opacity: 0, y: 3 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -3 }}
+                            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                            className="flex min-w-0 flex-1 items-center justify-between gap-2"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-400/22 text-emerald-200">
+                                <Download className="h-3 w-3" />
+                              </span>
+                              <span className="truncate text-[11.5px] font-semibold tracking-[-0.015em] text-white/95 drop-shadow-[0_1px_2px_rgba(0,0,0,0.3)]">
+                                {isUpdaterBusy
+                                  ? updaterStatus.state === "downloading"
+                                    ? `Updating · ${updaterStatus.progressPercent}%`
+                                    : updaterStatus.state === "verifying"
+                                      ? "Verifying..."
+                                      : "Installing..."
+                                  : `Update v${updaterStatus.availableVersion} ready`}
+                              </span>
+                            </div>
+
+                            {!isUpdaterBusy && (
+                              <div className="flex shrink-0 items-center gap-1">
+                                <motion.button
+                                  type="button"
+                                  whileTap={{ scale: 0.92 }}
+                                  transition={SPRING_HOVER}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleInstallUpdate();
+                                  }}
+                                  className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full bg-white px-2.5 text-[10.5px] font-semibold text-[#0c0d10] shadow-sm transition-colors hover:bg-white/92"
+                                >
+                                  Update
+                                </motion.button>
+                                <motion.button
+                                  type="button"
+                                  whileTap={{ scale: 0.92 }}
+                                  transition={SPRING_HOVER}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleDismissUpdatePeek();
+                                  }}
+                                  className="inline-flex h-6 cursor-pointer items-center rounded-full border border-white/[0.14] bg-white/[0.08] px-2 text-[10.5px] font-medium text-white/84 transition-colors hover:bg-white/[0.16] hover:text-white"
+                                >
+                                  Later
+                                </motion.button>
+                              </div>
+                            )}
+                          </motion.div>
+                        ) : isReminderPeek ? (
+                          <motion.div
+                            key="pill-reminder-peek"
+                            initial={{ opacity: 0, y: 3 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -3 }}
+                            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                            className="flex min-w-0 flex-1 items-center justify-between gap-2"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                              <span
+                                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full ${
+                                  peekHappyHold
+                                    ? "bg-emerald-400/24 text-emerald-200"
+                                    : "bg-amber-300/20 text-amber-200"
+                                }`}
+                              >
+                                {peekHappyHold ? (
+                                  <Check className="h-3 w-3 stroke-[2.8]" />
+                                ) : (
+                                  <Bell className="h-3 w-3" />
+                                )}
+                              </span>
+                              <span className="truncate text-[12px] font-semibold tracking-[-0.015em] text-white/95 drop-shadow-[0_1px_2px_rgba(0,0,0,0.3)]">
+                                {peekHappyHold
+                                  ? "Task done!"
+                                  : reminders.activePeekTask?.title ?? "Task reminder"}
+                              </span>
+                              {!peekHappyHold && reminders.eligibleTasks.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    reminders.cyclePeek();
+                                  }}
+                                  title="Next task"
+                                  aria-label="Cycle to next task"
+                                  className="tabular-nums inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-full bg-white/[0.12] px-1.5 py-0.5 text-[9.5px] font-semibold text-white/84 transition-colors hover:bg-white/[0.22] hover:text-white"
+                                >
+                                  {reminders.activePeekIndex + 1}/{reminders.eligibleTasks.length}
+                                  <ChevronRight className="h-2.5 w-2.5 opacity-80" />
+                                </button>
+                              )}
+                            </div>
+
+                            {!peekHappyHold && reminders.activePeekTask && (
+                              <div className="flex shrink-0 items-center gap-1">
+                                <motion.button
+                                  type="button"
+                                  whileTap={{ scale: 0.92 }}
+                                  transition={SPRING_HOVER}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (reminders.activePeekTask) {
+                                      handleReminderDoneFromPeek(reminders.activePeekTask.id);
+                                    }
+                                  }}
+                                  className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full bg-white px-2.5 text-[10.5px] font-semibold text-[#0c0d10] shadow-sm transition-colors hover:bg-white/92"
+                                >
+                                  <Check className="h-2.5 w-2.5 stroke-[3]" />
+                                  Done
+                                </motion.button>
+                                <motion.button
+                                  type="button"
+                                  whileTap={{ scale: 0.92 }}
+                                  transition={SPRING_HOVER}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    reminders.snooze();
+                                  }}
+                                  className="inline-flex h-6 cursor-pointer items-center rounded-full border border-white/[0.14] bg-white/[0.08] px-2 text-[10.5px] font-medium text-white/84 transition-colors hover:bg-white/[0.16] hover:text-white"
+                                >
+                                  Later
+                                </motion.button>
+                              </div>
+                            )}
+                          </motion.div>
+                        ) : focus.lockedIn && focus.activeNudge ? (
+                          <motion.div
+                            key="pill-focus-nudge"
+                            initial={{ opacity: 0, y: 3 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -3 }}
+                            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                            className="flex min-w-0 flex-1 items-center justify-between gap-2"
+                          >
                             <span className="truncate text-[12.5px] font-semibold tracking-[-0.015em] text-white/95">
                               {focus.activeNudge === "water"
                                 ? "💧 Drink water"
@@ -2616,9 +3765,16 @@ export function Island() {
                             >
                               <Check className="h-3.5 w-3.5 stroke-[2.5]" />
                             </button>
-                          </>
+                          </motion.div>
                         ) : focus.lockedIn ? (
-                          <>
+                          <motion.div
+                            key="pill-focus-timer"
+                            initial={{ opacity: 0, y: 3 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -3 }}
+                            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                            className="flex min-w-0 flex-1 items-center justify-between gap-2"
+                          >
                             <span className="truncate text-[12px] font-medium tracking-[-0.015em] text-white/78">
                               {focus.paused
                                 ? "Paused"
@@ -2629,9 +3785,16 @@ export function Island() {
                             <span className="tabular-nums shrink-0 text-[13px] font-semibold tracking-[-0.015em] text-white/95">
                               {formatElapsedClock(focus.sessionSeconds)}
                             </span>
-                          </>
+                          </motion.div>
                         ) : isMediaInlinePill ? (
-                          <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
+                          <motion.div
+                            key="pill-media-inline"
+                            initial={{ opacity: 0, y: 3 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -3 }}
+                            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                            className="flex min-w-0 flex-1 items-center justify-between gap-2"
+                          >
                             <span className="truncate text-[12px] font-semibold tracking-[-0.015em] text-white/95 drop-shadow-[0_1px_2px_rgba(0,0,0,0.3)]">
                               {displayedActivity.title || displayedActivity.sourceApp || "Audio"}
                             </span>
@@ -2723,9 +3886,16 @@ export function Island() {
                                 <VolIcon className="h-3.5 w-3.5" />
                               </motion.button>
                             </div>
-                          </div>
+                          </motion.div>
                         ) : (
-                          <>
+                          <motion.div
+                            key="pill-activity-default"
+                            initial={{ opacity: 0, y: 3 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -3 }}
+                            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                            className="flex min-w-0 flex-1 items-center justify-between gap-2"
+                          >
                             <span className="truncate text-[13.5px] font-semibold tracking-[-0.02em] text-white/96 drop-shadow-[0_1px_2px_rgba(0,0,0,0.3)]">
                               {displayedActivity.title || "Antigravity"}
                             </span>
@@ -2744,8 +3914,9 @@ export function Island() {
                                 {formatElapsed(displayedActivity.geminiElapsedSecs)}
                               </span>
                             </div>
-                          </>
+                          </motion.div>
                         )}
+                        </AnimatePresence>
                       </motion.div>
                     )}
                   </AnimatePresence>
@@ -2808,8 +3979,23 @@ export function Island() {
                       })}
                     </div>
 
-                    {/* Far-right compact `...` quick-actions menu button */}
-                    <div className="relative shrink-0">
+                    {/* Far-right subtle Snip icon (Home) + compact `...` quick-actions menu button */}
+                    <div className="relative flex shrink-0 items-center gap-0.5">
+                      {!editingPosition && activeSlide === "home" && (
+                        <motion.button
+                          type="button"
+                          whileHover={{ scale: 1.06 }}
+                          whileTap={{ scale: 0.94 }}
+                          transition={SPRING_HOVER}
+                          onClick={handleSnip}
+                          aria-label="Snip screenshot to Tray"
+                          title="Snip screenshot to Tray + clipboard"
+                          data-no-swipe="true"
+                          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-white/58 transition-colors hover:bg-white/[0.10] hover:text-white"
+                        >
+                          <Crop className="h-[14px] w-[14px] stroke-[2]" />
+                        </motion.button>
+                      )}
                       <motion.button
                         type="button"
                         whileHover={{ scale: 1.025 }}
@@ -2857,8 +4043,8 @@ export function Island() {
                               }}
                               className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[11.5px] font-medium text-white/90 transition-colors hover:bg-white/12"
                             >
-                              <Move className="h-3.5 w-3.5 text-white/70" />
-                              Position Calibrator
+                              <Settings className="h-3.5 w-3.5 text-white/70" />
+                              Settings
                             </button>
                             <button
                               type="button"
@@ -2962,9 +4148,26 @@ export function Island() {
                             offsets={offsets}
                             displayInfo={displayInfo}
                             preferences={preferences}
+                            theme={theme}
+                            audio={audio}
+                            agenda={agenda}
+                            weather={weather}
+                            weatherConfig={weatherConfig}
+                            powerStatus={powerStatus}
+                            hotkeysStatus={hotkeysStatus}
+                            updaterStatus={updaterStatus}
+                            demoMode={demoMode}
                             onChangeOffsets={handleOffsetChange}
                             onChangePreferences={handlePreferencesChange}
-                            onReset={handleOffsetReset}
+                            onCheckForUpdates={handleCheckForUpdates}
+                            onInstallUpdate={handleInstallUpdate}
+                            onSkipUpdate={handleSkipUpdate}
+                            onToggleWeatherUnit={(u) => void handleToggleWeatherUnit(u)}
+                            onOpenCalendar={() => goToSlide("calendar")}
+                            onReconnectGoogleForGmail={handleReconnectGoogleForGmail}
+                            onOpenExternal={handleOpenExternal}
+                            onToggleTheme={toggleTheme}
+                            onResetOffsets={handleOffsetReset}
                             onDone={() => setEditingPosition(false)}
                             onReplayOnboarding={handleReplayOnboarding}
                           />
@@ -2995,6 +4198,13 @@ export function Island() {
                               expressionOverride={demoExpression}
                               disableBlink={Boolean(demoExpression)}
                               bounceKey={bounceKey}
+                              albumAccent={effectiveAlbumGlow ? albumAccent : null}
+                              volumeBoostActive={volumeBoostActive}
+                              volumeMutedActive={volumeMutedActive}
+                              pluggedInPulse={pluggedInPulse}
+                              lowBattery={isLowBattery}
+                              sleepPhase={sleepPhase}
+                              wakeKey={wakeKey}
                               onLaunchAi={() => void handleAiLaunch()}
                               onJumpToAntigravity={() => goToSlide("antigravity")}
                               onJumpToMusic={() => goToSlide("music")}
@@ -3056,9 +4266,9 @@ export function Island() {
                               initialShowSummary={demoView === "lockin-summary"}
                               onWaterLogged={handleTaskCompleted}
                               onLockInStart={triggerBounce}
-                              onLockInEnd={(saved) => {
+                              onLockInEnd={() => {
                                 triggerBounce();
-                                if (saved) triggerReaction("happy");
+                                triggerReaction("happy");
                               }}
                             />
                           )}
@@ -3074,6 +4284,7 @@ export function Island() {
                             <TraySlide
                               stage={trayStage}
                               dragFileCount={dragFileCount}
+                              dragProximity={dragProximity}
                               stagedFiles={stagedFiles}
                               keptFiles={keptFiles}
                               progressPercent={trayProgressPct}
@@ -3086,7 +4297,21 @@ export function Island() {
                               error={trayError}
                               agenda={agenda}
                               look={look}
+                              phoneSession={phoneSession}
+                              phoneStatus={phoneStatus}
+                              phoneStatusMessage={phoneStatusMessage}
+                              phoneRemainingSecs={phoneRemainingSecs}
+                              ffmpegAvailable={ffmpegAvailable}
+                              convertBanner={convertBanner}
+                              snipBanner={snipBanner}
+                              onSnip={handleSnip}
+                              onConvertFiles={handleConvertFiles}
+                              onSaveToDesktop={handleSaveToDesktop}
                               onMailInBrave={handleMailInBrave}
+                              onSendToPhone={handleSendToPhone}
+                              onTransferPickFile={handleTransferPickFile}
+                              onSendClipboardToPhone={handleSendClipboardToPhone}
+                              onClosePhoneTransfer={handleClosePhoneTransfer}
                               onKeepStaged={handleKeepStaged}
                               onDismissStaged={handleDismissStaged}
                               onOpenDraftAgain={handleOpenDraftAgain}
@@ -3112,6 +4337,7 @@ export function Island() {
                             <CalendarSlide
                               agenda={agenda}
                               loading={calendarLoading}
+                              reminders={reminders}
                               onSignIn={handleSignIn}
                               onCancelSignIn={handleCancelSignIn}
                               onDisconnect={handleDisconnect}

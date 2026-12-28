@@ -1,0 +1,18 @@
+# Created using scripts/generate-winget.ps1
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+
+PackageIdentifier: rehan-aliii.GeminiIsland
+PackageVersion: 2.0.0
+InstallerType: nullsoft
+Scope: user
+InstallerSwitches:
+  Silent: /S
+  SilentWithProgress: /S
+UpgradeBehavior: install
+ReleaseDate: 2026-12-27
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/rehan-aliii/gemini-island/releases/download/v2.0.0/Gemini-Island_2.0.0_x64-setup.exe
+    InstallerSha256: 13F8C37664A168DC10F01FAE2746BF5821EFA65117706BBB5A86D075811ED140
+ManifestType: installer
+ManifestVersion: 1.6.0

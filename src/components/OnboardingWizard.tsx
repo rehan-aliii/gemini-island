@@ -5,26 +5,29 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
-  Calendar,
+  Bell,
   Check,
-  CloudSun,
-  Headphones,
-  Inbox,
+  Crop,
+  Keyboard,
   MapPin,
+  MonitorOff,
   Search,
+  Smartphone,
   Sparkles,
-  Volume2,
   X,
 } from "lucide-react";
 import { CompanionEyes, type CompanionReaction } from "./CompanionFace";
 import * as ipc from "../lib/ipc";
 import { formatLocationLabel, locationsMatch } from "../lib/weather";
 import {
+  GLASS_PRESETS,
   ISLAND_GEOMETRY,
   normalizePositionPreset,
   type AiProviderId,
   type AppPreferences,
   type AudioSnapshot,
+  type CollapsedWidgetMode,
+  type GlassPreset,
   type IslandTheme,
   type PositionPreset,
   type WeatherConfig,
@@ -55,7 +58,18 @@ const ONBOARDING_AI_CHOICES: Array<{ id: AiProviderId; label: string }> = [
   { id: "chatgpt", label: "ChatGPT" },
   { id: "claude", label: "Claude" },
   { id: "perplexity", label: "Perplexity" },
+  { id: "grok", label: "Grok" },
   { id: "custom", label: "Other" },
+];
+
+const GLASS_PRESET_CHOICES: GlassPreset[] = ["clear", "smoked", "frosted"];
+
+const WIDGET_CHOICES: Array<{ id: CollapsedWidgetMode; label: string }> = [
+  { id: "none", label: "Eyes Only" },
+  { id: "weather", label: "Weather" },
+  { id: "next_event", label: "Next Event" },
+  { id: "battery", label: "Battery %" },
+  { id: "clock", label: "Clock" },
 ];
 
 const SMOOTH_EASE = [0.22, 1, 0.36, 1] as const;
@@ -72,99 +86,87 @@ interface PlacementZone {
   zoneClass: string;
   pillClass: string;
   cardArrow: "up" | "down" | "left" | "right";
-  stretchArrow: "left" | "right" | "both";
 }
 
 const PLACEMENT_ZONES: PlacementZone[] = [
   {
     id: "top-left",
     label: "Top Left",
-    directionHint: "Expands downward · Stretches right",
-    zoneClass: "left-3 top-3",
-    pillClass: "h-3.5 w-10",
+    directionHint: "Expands down · Stretches right",
+    zoneClass: "left-3 top-2.5",
+    pillClass: "h-3 w-9",
     cardArrow: "down",
-    stretchArrow: "right",
   },
   {
     id: "top-middle",
     label: "Top Middle",
-    directionHint: "Expands downward · Stretches outward",
-    zoneClass: "left-1/2 top-3 -translate-x-1/2",
-    pillClass: "h-3.5 w-11",
+    directionHint: "Expands down · Stretches outward",
+    zoneClass: "left-1/2 top-2.5 -translate-x-1/2",
+    pillClass: "h-3 w-10",
     cardArrow: "down",
-    stretchArrow: "both",
   },
   {
     id: "top-right",
     label: "Top Right",
-    directionHint: "Expands downward · Stretches left",
-    zoneClass: "right-3 top-3",
-    pillClass: "h-3.5 w-10",
+    directionHint: "Expands down · Stretches left",
+    zoneClass: "right-3 top-2.5",
+    pillClass: "h-3 w-9",
     cardArrow: "down",
-    stretchArrow: "left",
   },
   {
     id: "left-side",
     label: "Left Side",
     directionHint: "Expands right · Centered vertically",
     zoneClass: "left-3 top-1/2 -translate-y-1/2",
-    pillClass: "h-8 w-3.5",
+    pillClass: "h-7 w-3",
     cardArrow: "right",
-    stretchArrow: "right",
   },
   {
     id: "right-side",
     label: "Right Side",
     directionHint: "Expands left · Centered vertically",
     zoneClass: "right-3 top-1/2 -translate-y-1/2",
-    pillClass: "h-8 w-3.5",
+    pillClass: "h-7 w-3",
     cardArrow: "left",
-    stretchArrow: "left",
   },
   {
     id: "bottom-left",
     label: "Bottom Left",
-    directionHint: "Expands upward · Stretches right",
-    zoneClass: "bottom-[8px] left-3",
-    pillClass: "h-3.5 w-10",
+    directionHint: "Expands up · Stretches right",
+    zoneClass: "bottom-[6px] left-3",
+    pillClass: "h-3 w-9",
     cardArrow: "up",
-    stretchArrow: "right",
   },
   {
     id: "bottom-right",
     label: "Bottom Right",
-    directionHint: "Expands upward · Stretches left",
-    zoneClass: "bottom-[8px] right-3",
-    pillClass: "h-3.5 w-10",
+    directionHint: "Expands up · Stretches left",
+    zoneClass: "bottom-[6px] right-3",
+    pillClass: "h-3 w-9",
     cardArrow: "up",
-    stretchArrow: "left",
   },
 ];
 
 const FEATURE_CARDS = [
   {
     icon: Sparkles,
-    title: "The Reactive Pill",
-    body: "Sits quietly at the edge of your screen. Hover or click to expand; the eyes react as you use it.",
-    accent: "text-white/92 bg-white/[0.11]",
+    title: "Expressive Companion & Glass",
+    body: "Eyes react to music, volume, charging, and idle naps—and the pill automatically hides during fullscreen games and videos.",
   },
   {
-    icon: Headphones,
-    title: "Music, Volume & AirPods",
-    body: "Stretches automatically when audio plays. Hover the speaker for a vertical volume slider and see Bluetooth battery at a glance.",
-    accent: "text-emerald-200 bg-emerald-400/[0.13]",
+    icon: Crop,
+    title: "Snip, Convert & Compress",
+    body: "Take a quick screenshot straight into the Tray, or drop images, PDFs, CSVs, and docs to convert, merge, zip, or shrink offline.",
   },
   {
-    icon: Inbox,
-    title: "Drop-to-Mail Tray",
-    body: "Drag any file straight onto the pill—the face swallows it and opens a blank Gmail draft with your file attached.",
-    accent: "text-sky-200 bg-sky-400/[0.13]",
+    icon: Smartphone,
+    title: "Instant Phone Transfer",
+    body: "Beam any file, screenshot, or link straight to your phone via local Wi-Fi QR—no apps, accounts, or cloud uploads.",
   },
   {
-    icon: CloudSun,
-    title: "Focus, Study & Weather",
-    body: "Track focus time with a live sand timer, jump to class links, and check live local weather in one click.",
-    accent: "text-amber-200 bg-amber-400/[0.13]",
+    icon: Bell,
+    title: "Tasks, Reminders & Focus",
+    body: "Flip on Remind Me for gentle hourly nudges, track focus with a live sand timer, control media & volume, and check weather.",
   },
 ] as const;
 
@@ -190,7 +192,7 @@ export function OnboardingWizard({
   theme,
   backdropUrl,
   offsets,
-  audio,
+  audio: _audio,
   preferences,
   weatherConfig,
   demoMode,
@@ -226,6 +228,17 @@ export function OnboardingWizard({
   const activeZone =
     PLACEMENT_ZONES.find((z) => z.id === activePreset) ?? PLACEMENT_ZONES[5];
   const isGlass = theme === "glass";
+  const glassPresetKey: GlassPreset =
+    preferences.glassPreset === "smoked" || preferences.glassPreset === "frosted"
+      ? preferences.glassPreset
+      : "clear";
+  const glassSpec = GLASS_PRESETS[glassPresetKey];
+  const glassBlur = Math.max(6, Math.min(28, preferences.blurStrength ?? glassSpec.defaultBlur));
+  const glassOpacityAlpha = Math.max(
+    0.16,
+    Math.min(0.76, (preferences.glassOpacity ?? glassSpec.defaultOpacity) / 100),
+  );
+
   const unit: WeatherUnit = weatherConfig?.unit === "C" ? "C" : "F";
   const activeLocation = weatherConfig?.active ?? null;
   const activeLocationLabel = activeLocation
@@ -317,6 +330,15 @@ export function OnboardingWizard({
     }
   };
 
+  const handleSelectGlassPreset = (preset: GlassPreset) => {
+    const spec = GLASS_PRESETS[preset];
+    onChangePreferences({
+      glassPreset: preset,
+      blurStrength: spec.defaultBlur,
+      glassOpacity: spec.defaultOpacity,
+    });
+  };
+
   const goToStep = (next: number) => {
     const target = Math.max(0, Math.min(TOTAL_STEPS - 1, next));
     if (target === step) return;
@@ -341,7 +363,7 @@ export function OnboardingWizard({
     setSearchError(null);
   };
 
-  // Keyboard support (Esc to skip, Enter to advance on Steps 1-3).
+  // Keyboard support (Esc to skip).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -359,7 +381,7 @@ export function OnboardingWizard({
   }, [onSkip, query]);
 
   const cardShadow = isGlass
-    ? "inset 0 1px 0 rgba(255,255,255,0.16), inset 0 -1px 0 rgba(255,255,255,0.06), 0 18px 46px rgba(0,0,0,0.40), 0 4px 12px rgba(0,0,0,0.24)"
+    ? "inset 0 1px 0 rgba(255,255,255,0.18), inset 0 -1px 0 rgba(255,255,255,0.06), 0 18px 46px rgba(0,0,0,0.40), 0 4px 12px rgba(0,0,0,0.24)"
     : "inset 0 1px 0 rgba(255,255,255,0.10), 0 20px 48px rgba(0,0,0,0.68)";
 
   const renderDirectionBadge = () => {
@@ -373,8 +395,8 @@ export function OnboardingWizard({
             : ArrowRight;
 
     return (
-      <div className="flex items-center gap-1.5 rounded-full bg-white/[0.08] px-2.5 py-1 text-[10.5px] font-medium text-white/80 ring-1 ring-white/[0.12]">
-        <CardArrowIcon className="h-3 w-3 text-white/75" />
+      <div className="flex items-center gap-1.5 rounded-full bg-white/[0.08] px-2.5 py-0.5 text-[10px] font-medium text-white/82 ring-1 ring-white/[0.12]">
+        <CardArrowIcon className="h-2.5 w-2.5 text-white/76" />
         <span>{activeZone.directionHint}</span>
       </div>
     );
@@ -386,71 +408,71 @@ export function OnboardingWizard({
       case "bottom-left":
         return (
           <>
-            <span className={`${base} bottom-[33px] left-[27px]`}>
-              <ArrowUp className="h-3 w-3" />
+            <span className={`${base} bottom-[26px] left-[25px]`}>
+              <ArrowUp className="h-2.5 w-2.5" />
             </span>
-            <span className={`${base} bottom-[12px] left-[62px]`}>
-              <ArrowRight className="h-3 w-3" />
+            <span className={`${base} bottom-[9px] left-[55px]`}>
+              <ArrowRight className="h-2.5 w-2.5" />
             </span>
           </>
         );
       case "bottom-right":
         return (
           <>
-            <span className={`${base} bottom-[33px] right-[27px]`}>
-              <ArrowUp className="h-3 w-3" />
+            <span className={`${base} bottom-[26px] right-[25px]`}>
+              <ArrowUp className="h-2.5 w-2.5" />
             </span>
-            <span className={`${base} bottom-[12px] right-[62px]`}>
-              <ArrowLeft className="h-3 w-3" />
+            <span className={`${base} bottom-[9px] right-[55px]`}>
+              <ArrowLeft className="h-2.5 w-2.5" />
             </span>
           </>
         );
       case "top-left":
         return (
           <>
-            <span className={`${base} left-[27px] top-[35px]`}>
-              <ArrowDown className="h-3 w-3" />
+            <span className={`${base} left-[25px] top-[28px]`}>
+              <ArrowDown className="h-2.5 w-2.5" />
             </span>
-            <span className={`${base} left-[62px] top-[17px]`}>
-              <ArrowRight className="h-3 w-3" />
+            <span className={`${base} left-[55px] top-[13px]`}>
+              <ArrowRight className="h-2.5 w-2.5" />
             </span>
           </>
         );
       case "top-middle":
         return (
           <>
-            <span className={`${base} left-1/2 top-[35px] -translate-x-1/2`}>
-              <ArrowDown className="h-3 w-3" />
+            <span className={`${base} left-1/2 top-[28px] -translate-x-1/2`}>
+              <ArrowDown className="h-2.5 w-2.5" />
             </span>
-            <span className={`${base} left-[calc(50%-43px)] top-[17px]`}>
-              <ArrowLeft className="h-3 w-3" />
+            <span className={`${base} left-[calc(50%-38px)] top-[13px]`}>
+              <ArrowLeft className="h-2.5 w-2.5" />
             </span>
-            <span className={`${base} left-[calc(50%+31px)] top-[17px]`}>
-              <ArrowRight className="h-3 w-3" />
+            <span className={`${base} left-[calc(50%+28px)] top-[13px]`}>
+              <ArrowRight className="h-2.5 w-2.5" />
             </span>
           </>
         );
       case "top-right":
         return (
           <>
-            <span className={`${base} right-[27px] top-[35px]`}>
-              <ArrowDown className="h-3 w-3" />
+            <span className={`${base} right-[25px] top-[28px]`}>
+              <ArrowDown className="h-2.5 w-2.5" />
             </span>
-            <span className={`${base} right-[62px] top-[17px]`}>
-              <ArrowLeft className="h-3 w-3" />
+            <span className={`${base} right-[55px] top-[13px]`}>
+              <ArrowLeft className="h-2.5 w-2.5" />
             </span>
           </>
         );
       case "left-side":
         return (
-          <span className={`${base} left-[35px] top-1/2 -translate-y-1/2`}>
-            <ArrowRight className="h-3 w-3" />
+          <span className={`${base} left-[30px] top-1/2 -translate-y-1/2`}>
+            <ArrowRight className="h-2.5 w-2.5" />
           </span>
         );
       case "right-side":
         return (
-          <span className={`${base} right-[35px] top-1/2 -translate-y-1/2`}>
-            <ArrowLeft className="h-3 w-3" />
+          <span className={`${base} right-[30px] top-1/2 -translate-y-1/2`}>
+            <ArrowLeft className="h-2.5 w-2.5" />
           </span>
         );
     }
@@ -471,16 +493,18 @@ export function OnboardingWizard({
           height: ISLAND_GEOMETRY.onboardingCardHeight,
           borderRadius: 28,
           border: isGlass
-            ? "1px solid rgba(255, 255, 255, 0.22)"
+            ? `1px solid ${glassSpec.rimBorder}`
             : "1px solid rgba(255, 255, 255, 0.14)",
           backgroundColor: isGlass
-            ? "rgba(24, 26, 30, 0.38)"
+            ? `rgba(${glassSpec.baseRgb}, ${glassOpacityAlpha.toFixed(2)})`
             : "rgba(9, 10, 12, 0.94)",
           boxShadow: cardShadow,
+          transition:
+            "background-color 280ms cubic-bezier(0.22,1,0.36,1), border-color 280ms cubic-bezier(0.22,1,0.36,1)",
         }}
         className="relative flex flex-col overflow-hidden"
       >
-        {/* Pure clear color-neutral frosted glass backdrop */}
+        {/* Live-preview frosted glass backdrop synced to selected preset */}
         {isGlass && backdropUrl && (
           <img
             src={backdropUrl}
@@ -498,7 +522,8 @@ export function OnboardingWizard({
                 ISLAND_GEOMETRY.onboardingShadowPad * 2,
               maxWidth: "none",
               objectFit: "fill",
-              filter: "blur(12px) saturate(142%) brightness(0.84)",
+              filter: `blur(${glassBlur}px) saturate(${glassSpec.saturate}%) brightness(${glassSpec.brightness})`,
+              transition: "filter 280ms cubic-bezier(0.22,1,0.36,1)",
               pointerEvents: "none",
             }}
           />
@@ -510,8 +535,8 @@ export function OnboardingWizard({
               aria-hidden="true"
               className="pointer-events-none absolute inset-0"
               style={{
-                background:
-                  "linear-gradient(180deg, rgba(255,255,255,0.13) 0%, rgba(255,255,255,0.03) 38%, rgba(16,18,22,0.18) 100%)",
+                background: glassSpec.washGradient,
+                transition: "background 280ms cubic-bezier(0.22,1,0.36,1)",
               }}
             />
             <div
@@ -520,26 +545,28 @@ export function OnboardingWizard({
               style={{
                 backgroundImage: NOISE_SVG_DATA_URL,
                 backgroundSize: "120px 120px",
-                opacity: 0.022,
+                opacity: glassPresetKey === "frosted" ? 0.036 : 0.022,
               }}
             />
             <div
               aria-hidden="true"
               className="pointer-events-none absolute inset-x-10 top-0 h-[1px]"
               style={{
-                background:
-                  "linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.28) 50%, transparent 100%)",
+                background: glassSpec.topHighlight,
               }}
             />
           </>
         )}
 
         {/* Top Bar: Subtle brand mark + muted Skip button */}
-        <div className="relative z-10 flex h-11 shrink-0 items-center justify-between px-6 pt-2">
-          <div className="flex items-center gap-2 text-[11.5px] font-medium tracking-[-0.01em] text-white/50">
+        <div className="relative z-10 flex h-10 shrink-0 items-center justify-between px-6 pt-1.5">
+          <div className="flex items-center gap-2 text-[11px] font-medium tracking-[-0.01em] text-white/52">
             <span>Gemini Island</span>
+            <span className="rounded-full bg-white/[0.10] px-1.5 py-[1px] text-[9.5px] font-semibold text-white/78 ring-1 ring-white/[0.14]">
+              2.0
+            </span>
             <span className="text-white/25">·</span>
-            <span className="tabular-nums text-white/42">
+            <span className="tabular-nums text-white/44">
               {step + 1} of {TOTAL_STEPS}
             </span>
           </div>
@@ -547,14 +574,14 @@ export function OnboardingWizard({
           <button
             type="button"
             onClick={onSkip}
-            className="cursor-pointer rounded-full px-2.5 py-1 text-[11.5px] font-medium text-white/48 transition-colors hover:bg-white/[0.08] hover:text-white/85"
+            className="cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-medium text-white/48 transition-colors hover:bg-white/[0.08] hover:text-white/85"
           >
             Skip
           </button>
         </div>
 
         {/* Step Content Area */}
-        <div className="relative z-10 min-h-0 flex-1 overflow-hidden px-7">
+        <div className="relative z-10 min-h-0 flex-1 overflow-hidden px-6">
           <AnimatePresence mode="wait" custom={direction} initial={false}>
             {step === 0 && (
               <motion.div
@@ -565,7 +592,7 @@ export function OnboardingWizard({
                 animate="center"
                 exit="exit"
                 transition={{ duration: 0.3, ease: SMOOTH_EASE }}
-                className="flex h-full flex-col items-center justify-center pb-2 text-center"
+                className="flex h-full flex-col items-center justify-center pb-1 text-center"
               >
                 {/* Interactive 72px black eye orb */}
                 <motion.div
@@ -580,7 +607,7 @@ export function OnboardingWizard({
                     boxShadow:
                       "inset 0 1px 0 rgba(255,255,255,0.16), 0 0 0 1px rgba(255,255,255,0.18), 0 12px 28px rgba(0,0,0,0.42)",
                   }}
-                  className="mb-5 flex items-center justify-center rounded-full"
+                  className="mb-4 flex items-center justify-center rounded-full"
                 >
                   <CompanionEyes
                     variant="ready"
@@ -591,12 +618,18 @@ export function OnboardingWizard({
                   />
                 </motion.div>
 
-                <h1 className="text-[24px] font-semibold tracking-[-0.03em] text-white/96">
-                  Welcome to Gemini Island
-                </h1>
-                <p className="mt-2 max-w-[390px] text-[13px] leading-relaxed text-white/62">
-                  A tiny frosted-glass companion for Windows 11 that stays out of
-                  your way until you need it.
+                <div className="flex items-center justify-center gap-2">
+                  <h1 className="text-[24px] font-semibold tracking-[-0.03em] text-white/96">
+                    Welcome to Gemini Island
+                  </h1>
+                  <span className="rounded-full bg-white/[0.12] px-2 py-0.5 text-[11px] font-semibold tracking-[-0.01em] text-white/90 ring-1 ring-white/[0.20] backdrop-blur-md">
+                    2.0
+                  </span>
+                </div>
+                <p className="mt-2 max-w-[430px] text-[12.5px] leading-relaxed text-white/64">
+                  A lightweight frosted-glass companion for Windows 11—stay
+                  focused, move files faster, and keep essentials one glance
+                  away.
                 </p>
 
                 {/* Autostart toggle */}
@@ -604,9 +637,9 @@ export function OnboardingWizard({
                   type="button"
                   onClick={() => void handleToggleAutostart()}
                   disabled={autostartBusy}
-                  className="mt-5 flex w-full max-w-[312px] cursor-pointer items-center justify-between rounded-2xl bg-black/22 px-4 py-2.5 text-left ring-1 ring-white/[0.11] transition-colors hover:bg-black/30"
+                  className="mt-5 flex w-full max-w-[320px] cursor-pointer items-center justify-between rounded-2xl bg-black/22 px-4 py-2.5 text-left ring-1 ring-white/[0.11] transition-colors hover:bg-black/30"
                 >
-                  <span className="text-[12px] font-medium text-white/82">
+                  <span className="text-[12px] font-medium text-white/84">
                     Start automatically with Windows
                   </span>
                   <span
@@ -646,32 +679,32 @@ export function OnboardingWizard({
                 animate="center"
                 exit="exit"
                 transition={{ duration: 0.3, ease: SMOOTH_EASE }}
-                className="flex h-full flex-col items-center justify-center pb-1"
+                className="flex h-full flex-col items-center justify-center pb-0.5"
               >
-                <h2 className="text-[21px] font-semibold tracking-[-0.025em] text-white/96">
-                  Pick where it lives
+                <h2 className="text-[20px] font-semibold tracking-[-0.025em] text-white/96">
+                  Pick your spot &amp; style
                 </h2>
-                <p className="mt-1 text-[12px] text-white/56">
-                  You can change this anytime in Settings.
+                <p className="mt-0.5 text-[11.5px] text-white/56">
+                  Preview glass presets live and choose what sits beside the eyes.
                 </p>
 
                 {/* Interactive mini-monitor diagram with all 7 clickable placement zones */}
-                <div className="mt-4 flex w-full max-w-[446px] flex-col items-center">
-                  <div className="relative h-[182px] w-full overflow-hidden rounded-2xl bg-gradient-to-br from-white/[0.09] via-white/[0.03] to-black/42 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] ring-1 ring-white/[0.18]">
+                <div className="mt-3 flex w-full max-w-[464px] flex-col items-center">
+                  <div className="relative h-[142px] w-full overflow-hidden rounded-2xl bg-gradient-to-br from-white/[0.09] via-white/[0.03] to-black/42 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] ring-1 ring-white/[0.18]">
                     {/* Faint Windows taskbar strip */}
                     <div
                       aria-hidden="true"
-                      className="pointer-events-none absolute inset-x-0 bottom-0 flex h-[28px] items-center justify-center gap-2 border-t border-white/[0.10] bg-white/[0.06]"
+                      className="pointer-events-none absolute inset-x-0 bottom-0 flex h-[23px] items-center justify-center gap-2 border-t border-white/[0.10] bg-white/[0.06]"
                     >
-                      <span className="h-2.5 w-2.5 rounded-[3px] bg-white/18" />
-                      <span className="h-2.5 w-2.5 rounded-[3px] bg-white/14" />
-                      <span className="h-2.5 w-2.5 rounded-[3px] bg-white/14" />
-                      <span className="h-2.5 w-2.5 rounded-[3px] bg-white/14" />
+                      <span className="h-2 w-2 rounded-[2px] bg-white/18" />
+                      <span className="h-2 w-2 rounded-[2px] bg-white/14" />
+                      <span className="h-2 w-2 rounded-[2px] bg-white/14" />
+                      <span className="h-2 w-2 rounded-[2px] bg-white/14" />
                     </div>
 
                     {/* Center readout showing selected spot + directions */}
-                    <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 pb-5">
-                      <span className="text-[14px] font-semibold tracking-[-0.015em] text-white/92">
+                    <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 pb-4">
+                      <span className="text-[13.5px] font-semibold tracking-[-0.015em] text-white/92">
                         {activeZone.label}
                       </span>
                       {renderDirectionBadge()}
@@ -710,8 +743,60 @@ export function OnboardingWizard({
                     aria-hidden="true"
                     className="flex flex-col items-center opacity-45"
                   >
-                    <div className="h-[7px] w-12 rounded-b-md bg-white/24" />
-                    <div className="h-[3px] w-24 rounded-full bg-white/20" />
+                    <div className="h-[5px] w-10 rounded-b-md bg-white/24" />
+                    <div className="h-[2.5px] w-20 rounded-full bg-white/20" />
+                  </div>
+                </div>
+
+                {/* Inline Glass Preset pills (live preview on onboarding card) */}
+                <div className="mt-2.5 flex w-full max-w-[464px] items-center justify-between gap-2 rounded-2xl bg-black/22 px-3 py-2 ring-1 ring-white/[0.11]">
+                  <span className="shrink-0 text-[11px] font-medium text-white/70">
+                    Glass Style
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {GLASS_PRESET_CHOICES.map((preset) => {
+                      const selected = glassPresetKey === preset;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => handleSelectGlassPreset(preset)}
+                          className={`cursor-pointer rounded-full px-2.5 py-1 text-[10.5px] font-semibold transition-all duration-200 ${
+                            selected
+                              ? "bg-white text-[#0c0d12] shadow-[0_2px_10px_rgba(255,255,255,0.2)]"
+                              : "bg-white/[0.07] text-white/70 ring-1 ring-white/[0.08] hover:bg-white/[0.14] hover:text-white"
+                          }`}
+                        >
+                          {GLASS_PRESETS[preset].label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Compact Collapsed Pill Widget selector */}
+                <div className="mt-2 flex w-full max-w-[464px] items-center justify-between gap-2 rounded-2xl bg-black/22 px-3 py-2 ring-1 ring-white/[0.11]">
+                  <span className="shrink-0 text-[11px] font-medium text-white/70">
+                    Pill Widget
+                  </span>
+                  <div className="flex flex-wrap items-center justify-end gap-1">
+                    {WIDGET_CHOICES.map((w) => {
+                      const selected = preferences.collapsedWidget === w.id;
+                      return (
+                        <button
+                          key={w.id}
+                          type="button"
+                          onClick={() => onChangePreferences({ collapsedWidget: w.id })}
+                          className={`cursor-pointer rounded-full px-2 py-0.5 text-[10.5px] font-semibold transition-all duration-200 ${
+                            selected
+                              ? "bg-white text-[#0c0d12]"
+                              : "bg-white/[0.07] text-white/68 hover:bg-white/[0.14] hover:text-white"
+                          }`}
+                        >
+                          {w.label}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               </motion.div>
@@ -726,34 +811,32 @@ export function OnboardingWizard({
                 animate="center"
                 exit="exit"
                 transition={{ duration: 0.3, ease: SMOOTH_EASE }}
-                className="flex h-full flex-col items-center justify-center pb-1"
+                className="flex h-full flex-col items-center justify-center pb-0.5"
               >
-                <h2 className="text-[21px] font-semibold tracking-[-0.025em] text-white/96">
-                  Here&apos;s what it can do
+                <h2 className="text-[20px] font-semibold tracking-[-0.025em] text-white/96">
+                  Everything your pill can do
                 </h2>
-                <p className="mt-1 text-[12px] text-white/56">
-                  Everything lives inside one calm little pill.
+                <p className="mt-1 text-[11.5px] text-white/56">
+                  One calm surface for focus, files, media, and quick transfers.
                 </p>
 
-                <div className="mt-4 grid w-full grid-cols-2 gap-2.5">
+                <div className="mt-4 grid w-full max-w-[506px] grid-cols-2 gap-2.5">
                   {FEATURE_CARDS.map((card) => {
                     const Icon = card.icon;
                     return (
                       <div
                         key={card.title}
-                        className="flex flex-col gap-2 rounded-2xl bg-black/22 p-3.5 ring-1 ring-white/[0.10]"
+                        className="flex flex-col gap-2 rounded-2xl bg-black/22 p-3.5 ring-1 ring-white/[0.11]"
                       >
                         <div className="flex items-center gap-2.5">
-                          <div
-                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-xl ${card.accent}`}
-                          >
-                            <Icon className="h-3.5 w-3.5" />
+                          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-white/[0.10] text-white/92 ring-1 ring-white/[0.12]">
+                            <Icon className="h-3.5 w-3.5 stroke-[1.9]" />
                           </div>
-                          <h3 className="text-[12.5px] font-semibold tracking-[-0.015em] text-white/94">
+                          <h3 className="text-[12px] font-semibold leading-tight tracking-[-0.015em] text-white/94">
                             {card.title}
                           </h3>
                         </div>
-                        <p className="text-[11px] leading-[1.42] text-white/60">
+                        <p className="text-[10.8px] leading-[1.45] text-white/62">
                           {card.body}
                         </p>
                       </div>
@@ -772,20 +855,20 @@ export function OnboardingWizard({
                 animate="center"
                 exit="exit"
                 transition={{ duration: 0.3, ease: SMOOTH_EASE }}
-                className="flex h-full flex-col items-center justify-center pb-1"
+                className="flex h-full flex-col items-center justify-center pb-0.5"
               >
                 {/* Mini expressive orb that gives a happy ^ ^ blink on Launch */}
                 <motion.div
                   animate={launching ? { scale: 1.08, y: -2 } : { scale: 1, y: 0 }}
                   transition={{ duration: 0.3, ease: SMOOTH_EASE }}
                   style={{
-                    width: 38,
-                    height: 38,
+                    width: 34,
+                    height: 34,
                     backgroundColor: "#050507",
                     boxShadow:
                       "inset 0 1px 0 rgba(255,255,255,0.16), 0 0 0 1px rgba(255,255,255,0.16), 0 8px 20px rgba(0,0,0,0.38)",
                   }}
-                  className="mb-2 flex items-center justify-center rounded-full"
+                  className="mb-1.5 flex items-center justify-center rounded-full"
                 >
                   <CompanionEyes
                     variant="face"
@@ -797,28 +880,26 @@ export function OnboardingWizard({
                   />
                 </motion.div>
 
-                <h2 className="text-[20px] font-semibold tracking-[-0.025em] text-white/96">
-                  Make it yours
+                <h2 className="text-[19px] font-semibold tracking-[-0.025em] text-white/96">
+                  Quick essentials
                 </h2>
 
                 {/* Choose Your AI pill selector */}
-                <div className="mt-2.5 w-full max-w-[492px] rounded-2xl bg-black/22 px-3 py-2.5 ring-1 ring-white/[0.11]">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-[11px] font-medium text-white/78">
+                <div className="mt-2 w-full max-w-[506px] rounded-2xl bg-black/22 px-3 py-2 ring-1 ring-white/[0.11]">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-white/78">
                       <Sparkles className="h-3.5 w-3.5 shrink-0 text-white/62" />
                       <span>Choose Your AI</span>
                     </div>
                     <div className="flex items-center gap-1">
                       {ONBOARDING_AI_CHOICES.map((choice) => {
-                        const selected =
-                          preferences.aiProvider === choice.id ||
-                          (choice.id === "custom" && preferences.aiProvider === "grok");
+                        const selected = preferences.aiProvider === choice.id;
                         return (
                           <button
                             key={choice.id}
                             type="button"
                             onClick={() => onChangePreferences({ aiProvider: choice.id })}
-                            className={`cursor-pointer rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold transition-colors ${
+                            className={`cursor-pointer rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors ${
                               selected
                                 ? "bg-white text-[#0c0d12]"
                                 : "bg-white/[0.07] text-white/68 hover:bg-white/[0.14] hover:text-white"
@@ -831,7 +912,7 @@ export function OnboardingWizard({
                     </div>
                   </div>
                   {preferences.aiProvider === "custom" && (
-                    <div className="mt-2 grid grid-cols-[0.85fr_1.35fr] gap-1.5">
+                    <div className="mt-1.5 grid grid-cols-[0.85fr_1.35fr] gap-1.5">
                       <input
                         type="text"
                         value={preferences.customAiName}
@@ -839,7 +920,7 @@ export function OnboardingWizard({
                           onChangePreferences({ customAiName: e.target.value })
                         }
                         placeholder="AI Name (e.g. DeepSeek)"
-                        className="rounded-lg bg-white/[0.07] px-2.5 py-1 text-[10.5px] text-white placeholder:text-white/38 outline-none ring-1 ring-white/[0.10] focus:bg-white/[0.11]"
+                        className="rounded-lg bg-white/[0.07] px-2 py-1 text-[10px] text-white placeholder:text-white/38 outline-none ring-1 ring-white/[0.10] focus:bg-white/[0.11]"
                       />
                       <input
                         type="text"
@@ -848,16 +929,16 @@ export function OnboardingWizard({
                           onChangePreferences({ customAiUrl: e.target.value })
                         }
                         placeholder="https://… (optional {q})"
-                        className="rounded-lg bg-white/[0.07] px-2.5 py-1 text-[10.5px] text-white placeholder:text-white/38 outline-none ring-1 ring-white/[0.10] focus:bg-white/[0.11]"
+                        className="rounded-lg bg-white/[0.07] px-2 py-1 text-[10px] text-white placeholder:text-white/38 outline-none ring-1 ring-white/[0.10] focus:bg-white/[0.11]"
                       />
                     </div>
                   )}
                 </div>
 
                 {/* Weather Location Picker + °F / °C Toggle */}
-                <div className="mt-2 w-full max-w-[492px] rounded-2xl bg-black/22 px-3 py-2.5 ring-1 ring-white/[0.11]">
+                <div className="mt-2 w-full max-w-[506px] rounded-2xl bg-black/22 px-3 py-2 ring-1 ring-white/[0.11]">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] font-medium text-white/78">
+                    <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-white/78">
                       <MapPin className="h-3.5 w-3.5 shrink-0 text-white/62" />
                       <span className="truncate">
                         Weather:{" "}
@@ -874,7 +955,7 @@ export function OnboardingWizard({
                           key={u}
                           type="button"
                           onClick={() => onToggleWeatherUnit(u)}
-                          className={`cursor-pointer rounded-full px-2 py-0.5 text-[10.5px] font-semibold transition-colors ${
+                          className={`cursor-pointer rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors ${
                             unit === u
                               ? "bg-white text-[#0c0d12]"
                               : "text-white/58 hover:text-white/88"
@@ -887,14 +968,14 @@ export function OnboardingWizard({
                   </div>
 
                   {/* Inline search input */}
-                  <div className="relative mt-2">
-                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-white/42" />
+                  <div className="relative mt-1.5">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-white/42" />
                     <input
                       type="text"
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
                       placeholder="Search city or ZIP code..."
-                      className="w-full rounded-xl bg-white/[0.07] py-1.5 pl-8 pr-7 text-[11.5px] text-white/94 placeholder:text-white/38 outline-none ring-1 ring-white/[0.10] transition-colors focus:bg-white/[0.10] focus:ring-white/[0.24]"
+                      className="w-full rounded-xl bg-white/[0.07] py-1 pl-7 pr-7 text-[11px] text-white/94 placeholder:text-white/38 outline-none ring-1 ring-white/[0.10] transition-colors focus:bg-white/[0.10] focus:ring-white/[0.24]"
                     />
                     {query && (
                       <button
@@ -907,7 +988,7 @@ export function OnboardingWizard({
                         }}
                         className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer text-white/45 hover:text-white/85"
                       >
-                        <X className="h-3.5 w-3.5" />
+                        <X className="h-3 w-3" />
                       </button>
                     )}
 
@@ -934,7 +1015,7 @@ export function OnboardingWizard({
                                 key={`${loc.lat}-${loc.lon}`}
                                 type="button"
                                 onClick={() => handlePickLocation(loc)}
-                                className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11.5px] text-white/88 transition-colors hover:bg-white/[0.11]"
+                                className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] text-white/88 transition-colors hover:bg-white/[0.11]"
                               >
                                 <span className="truncate">
                                   {formatLocationLabel(loc)}
@@ -950,39 +1031,87 @@ export function OnboardingWizard({
                   </div>
                 </div>
 
-                {/* Optional Extras (Informational, zero clutter) */}
-                <div className="mt-2.5 flex w-full max-w-[492px] flex-col gap-1.5">
-                  <div className="flex items-center justify-between gap-3 rounded-xl bg-white/[0.045] px-3 py-2 ring-1 ring-white/[0.08]">
-                    <div className="flex shrink-0 items-center gap-2">
-                      <Calendar className="h-3.5 w-3.5 shrink-0 text-white/48" />
-                      <span className="text-[11px] font-medium text-white/74">
-                        Google Calendar &amp; Gmail
-                      </span>
+                {/* Smart Behavior Row: two compact side-by-side switches */}
+                <div className="mt-2 grid w-full max-w-[506px] grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangePreferences({
+                        fullscreenAutoHide: !preferences.fullscreenAutoHide,
+                      })
+                    }
+                    className="flex cursor-pointer items-center justify-between gap-2 rounded-2xl bg-black/22 px-3 py-2 text-left ring-1 ring-white/[0.11] transition-colors hover:bg-black/30"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-[11px] font-medium text-white/88">
+                        <MonitorOff className="h-3 w-3 shrink-0 text-white/62" />
+                        <span className="truncate">Auto-hide in fullscreen</span>
+                      </div>
+                      <div className="mt-0.5 truncate pl-[18px] text-[9.5px] text-white/46">
+                        Tucks away for games &amp; video
+                      </div>
                     </div>
-                    <span className="truncate text-[10.5px] text-white/46">
-                      Optional — connect anytime in Settings (no domain needed).
+                    <span
+                      className={`relative flex h-4.5 w-8 shrink-0 items-center rounded-full p-0.5 transition-colors duration-200 ${
+                        preferences.fullscreenAutoHide
+                          ? "bg-emerald-400/85"
+                          : "bg-white/18"
+                      }`}
+                    >
+                      <span
+                        className={`h-3.5 w-3.5 rounded-full bg-white shadow transition-transform duration-200 ${
+                          preferences.fullscreenAutoHide
+                            ? "translate-x-3.5"
+                            : "translate-x-0"
+                        }`}
+                      />
                     </span>
-                  </div>
+                  </button>
 
-                  <div className="flex items-center justify-between gap-3 rounded-xl bg-white/[0.045] px-3 py-2 ring-1 ring-white/[0.08]">
-                    <div className="flex shrink-0 items-center gap-2">
-                      <Volume2 className="h-3.5 w-3.5 shrink-0 text-white/48" />
-                      <span className="text-[11px] font-medium text-white/74">
-                        150% Volume Boost
-                      </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangePreferences({
+                        hotkeys: {
+                          ...preferences.hotkeys,
+                          enabled: !preferences.hotkeys.enabled,
+                        },
+                      })
+                    }
+                    className="flex cursor-pointer items-center justify-between gap-2 rounded-2xl bg-black/22 px-3 py-2 text-left ring-1 ring-white/[0.11] transition-colors hover:bg-black/30"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-[11px] font-medium text-white/88">
+                        <Keyboard className="h-3 w-3 shrink-0 text-white/62" />
+                        <span className="truncate">Global Hotkeys</span>
+                      </div>
+                      <div className="mt-0.5 truncate pl-[18px] text-[9.5px] text-white/46">
+                        Alt+Space · Alt+Shift+S · Alt+Shift+P
+                      </div>
                     </div>
-                    {audio.boostAvailable ? (
-                      <span className="flex items-center gap-1 text-[10.5px] font-medium text-emerald-300/90">
-                        <Check className="h-3 w-3" />
-                        Equalizer APO detected
-                      </span>
-                    ) : (
-                      <span className="truncate text-[10.5px] text-white/46">
-                        Optional — install Equalizer APO anytime for volume boost.
-                      </span>
-                    )}
-                  </div>
+                    <span
+                      className={`relative flex h-4.5 w-8 shrink-0 items-center rounded-full p-0.5 transition-colors duration-200 ${
+                        preferences.hotkeys.enabled
+                          ? "bg-emerald-400/85"
+                          : "bg-white/18"
+                      }`}
+                    >
+                      <span
+                        className={`h-3.5 w-3.5 rounded-full bg-white shadow transition-transform duration-200 ${
+                          preferences.hotkeys.enabled
+                            ? "translate-x-3.5"
+                            : "translate-x-0"
+                        }`}
+                      />
+                    </span>
+                  </button>
                 </div>
+
+                {/* Single compact optional extras note */}
+                <p className="mt-2 max-w-[490px] truncate text-center text-[10px] text-white/48">
+                  Connect Google Calendar/Gmail, swap the coding tab, or
+                  customize glass &amp; updates anytime in Settings.
+                </p>
 
                 {/* Primary Launch button */}
                 <motion.button
@@ -992,9 +1121,9 @@ export function OnboardingWizard({
                   transition={{ duration: 0.2, ease: SMOOTH_EASE }}
                   onClick={handleLaunchClick}
                   disabled={launching}
-                  className="mt-3 flex cursor-pointer items-center gap-2 rounded-full bg-white px-6 py-2 text-[12.5px] font-semibold text-[#0c0d12] shadow-[0_8px_22px_rgba(255,255,255,0.16)] transition-opacity hover:opacity-92 disabled:opacity-80"
+                  className="mt-2.5 flex cursor-pointer items-center gap-2 rounded-full bg-white px-6 py-2 text-[12.5px] font-semibold text-[#0c0d12] shadow-[0_8px_22px_rgba(255,255,255,0.16)] transition-opacity hover:opacity-92 disabled:opacity-80"
                 >
-                  <span>Launch Gemini Island</span>
+                  <span>Launch Gemini Island 2.0</span>
                 </motion.button>
               </motion.div>
             )}
@@ -1002,13 +1131,13 @@ export function OnboardingWizard({
         </div>
 
         {/* Bottom Navigation Bar: Back · Step Dots · Next */}
-        <div className="relative z-10 flex h-13 shrink-0 items-center justify-between px-6 pb-2">
+        <div className="relative z-10 flex h-12 shrink-0 items-center justify-between px-6 pb-1.5">
           <div className="w-[74px]">
             {step > 0 && (
               <button
                 type="button"
                 onClick={() => goToStep(step - 1)}
-                className="flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-medium text-white/60 transition-colors hover:bg-white/[0.08] hover:text-white/92"
+                className="flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium text-white/60 transition-colors hover:bg-white/[0.08] hover:text-white/92"
               >
                 <ArrowLeft className="h-3 w-3" />
                 <span>Back</span>
@@ -1045,7 +1174,7 @@ export function OnboardingWizard({
               <button
                 type="button"
                 onClick={() => goToStep(step + 1)}
-                className="flex cursor-pointer items-center gap-1 rounded-full bg-white/[0.12] px-3 py-1 text-[11.5px] font-semibold text-white/92 ring-1 ring-white/[0.14] transition-colors hover:bg-white/[0.20]"
+                className="flex cursor-pointer items-center gap-1 rounded-full bg-white/[0.12] px-3 py-1 text-[11px] font-semibold text-white/92 ring-1 ring-white/[0.14] transition-colors hover:bg-white/[0.20]"
               >
                 <span>Next</span>
                 <ArrowRight className="h-3 w-3" />

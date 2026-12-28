@@ -6,20 +6,32 @@ import type {
   AppPreferences,
   AudioSnapshot,
   CalendarAgenda,
+  CollapsedWidgetMode,
+  ConvertResult,
   DisplayInfo,
+  FileToolsCapabilities,
   FocusSandData,
+  GlassPreset,
   GmailDraftResult,
+  HotkeysConfig,
+  HotkeysStatus,
   IslandTheme,
   LaunchResult,
   LockInClassItem,
   LyricsResult,
   MediaTrack,
+  PhoneTransferSession,
   PillMode,
   PositionPreset,
+  PowerStatus,
   PreferredBrowser,
+  SnipResult,
   StudyData,
+  TaskReminderPrefs,
   TrayFileItem,
   TrayStageResult,
+  UpdaterActionResult,
+  UpdaterStatus,
   WeatherConfig,
   WeatherData,
   WeatherLocation,
@@ -96,6 +108,16 @@ export const setPreferences = (patch: {
   workspaceTool?: WorkspaceToolId;
   customToolName?: string;
   customToolTarget?: string;
+  glassPreset?: GlassPreset;
+  blurStrength?: number;
+  glassOpacity?: number;
+  cursorSheenEnabled?: boolean;
+  adaptiveAlbumGlow?: boolean;
+  idleSleepEnabled?: boolean;
+  collapsedWidget?: CollapsedWidgetMode;
+  fullscreenAutoHide?: boolean;
+  autoCheckUpdates?: boolean;
+  hotkeys?: HotkeysConfig;
 }): Promise<AppPreferences> =>
   invoke("set_preferences", {
     preferredBrowser: patch.preferredBrowser ?? null,
@@ -106,7 +128,29 @@ export const setPreferences = (patch: {
     workspaceTool: patch.workspaceTool ?? null,
     customToolName: patch.customToolName ?? null,
     customToolTarget: patch.customToolTarget ?? null,
+    glassPreset: patch.glassPreset ?? null,
+    blurStrength: patch.blurStrength ?? null,
+    glassOpacity: patch.glassOpacity ?? null,
+    cursorSheenEnabled: patch.cursorSheenEnabled ?? null,
+    adaptiveAlbumGlow: patch.adaptiveAlbumGlow ?? null,
+    idleSleepEnabled: patch.idleSleepEnabled ?? null,
+    collapsedWidget: patch.collapsedWidget ?? null,
+    fullscreenAutoHide: patch.fullscreenAutoHide ?? null,
+    autoCheckUpdates: patch.autoCheckUpdates ?? null,
+    hotkeys: patch.hotkeys ?? null,
   });
+
+export const getHotkeysStatus = (): Promise<HotkeysStatus> =>
+  invoke("get_hotkeys_status");
+
+export const setHotkeysCapturing = (capturing: boolean): Promise<void> =>
+  invoke("set_hotkeys_capturing", { capturing });
+
+export const getPowerStatus = (): Promise<PowerStatus> =>
+  invoke("get_power_status");
+
+export const getSystemIdleSecs = (): Promise<number> =>
+  invoke("get_system_idle_secs");
 
 export const getOnboardingActive = (): Promise<boolean> =>
   invoke("get_onboarding_active");
@@ -346,3 +390,84 @@ export const removePinnedWeatherLocation = (
 
 export const setWeatherUnit = (unit: WeatherUnit): Promise<WeatherConfig> =>
   invoke("set_weather_unit", { unit });
+
+// Instant Phone Transfer (ephemeral local HTTP + offline SVG QR)
+export const pickTransferFiles = (): Promise<string[]> =>
+  invoke("pick_transfer_files");
+
+export const startPhoneTransferFiles = (
+  paths: string[],
+): Promise<PhoneTransferSession> =>
+  invoke("start_phone_transfer_files", { paths });
+
+export const startPhoneTransferText = (
+  text: string,
+): Promise<PhoneTransferSession> =>
+  invoke("start_phone_transfer_text", { text });
+
+export const startPhoneTransferClipboard = (): Promise<PhoneTransferSession> =>
+  invoke("start_phone_transfer_clipboard");
+
+export const stopPhoneTransfer = (): Promise<void> =>
+  invoke("stop_phone_transfer");
+
+// Unified Task Reminders (persisted prefs for existing Calendar Tasks)
+export const loadTaskReminderPrefs = (): Promise<TaskReminderPrefs> =>
+  invoke("load_task_reminder_prefs");
+
+export const setTaskRemindersEnabled = (
+  enabled: boolean,
+): Promise<TaskReminderPrefs> =>
+  invoke("set_task_reminders_enabled", { enabled });
+
+export const setTaskReminderInterval = (
+  intervalMinutes: number,
+): Promise<TaskReminderPrefs> =>
+  invoke("set_task_reminder_interval", { intervalMinutes });
+
+export const toggleTaskReminderMute = (
+  taskId: string,
+): Promise<TaskReminderPrefs> =>
+  invoke("toggle_task_reminder_mute", { taskId });
+
+export const snoozeTaskReminders = (): Promise<TaskReminderPrefs> =>
+  invoke("snooze_task_reminders");
+
+export const popLegacyReminderTitles = (): Promise<string[]> =>
+  invoke("pop_legacy_reminder_titles");
+
+export const clearLegacyRemindersFile = (): Promise<void> =>
+  invoke("clear_legacy_reminders_file");
+
+// Native Win32 Snip-to-Tray screenshot (zero extra idle RAM)
+export const startScreenSnip = (): Promise<SnipResult> =>
+  invoke("start_screen_snip");
+
+// Offline Multi-Format File Converter & Compressor
+export const detectFileToolsCapabilities = (): Promise<FileToolsCapabilities> =>
+  invoke("detect_file_tools_capabilities");
+
+export const convertTrayFiles = (
+  paths: string[],
+  action: string,
+): Promise<ConvertResult> =>
+  invoke("convert_tray_files", { paths, action });
+
+export const saveFileToDesktop = (path: string): Promise<string> =>
+  invoke("save_file_to_desktop", { path });
+
+// In-App One-Click GitHub Updater
+export const getUpdaterStatus = (): Promise<UpdaterStatus> =>
+  invoke("get_updater_status");
+
+export const checkForUpdates = (manual = true): Promise<UpdaterStatus> =>
+  invoke("check_for_updates", { manual });
+
+export const installAvailableUpdate = (): Promise<UpdaterActionResult> =>
+  invoke("install_available_update");
+
+export const skipUpdateVersion = (version: string): Promise<UpdaterStatus> =>
+  invoke("skip_update_version", { version });
+
+export const dismissUpdatePeek = (): Promise<UpdaterStatus> =>
+  invoke("dismiss_update_peek");

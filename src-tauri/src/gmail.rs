@@ -145,7 +145,7 @@ fn save_kept_raw(items: &[TrayFileItem]) {
     }
 }
 
-fn guess_mime_type(path: &Path) -> &'static str {
+pub(crate) fn guess_mime_type(path: &Path) -> &'static str {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())

@@ -18,7 +18,15 @@ export type EyeExpression =
   | "focused"
   | "thinking"
   | "vibing"
-  | "sleepy";
+  | "sleepy"
+  | "drowsy"
+  | "sleep"
+  | "braced"
+  | "muted"
+  | "tired"
+  | "perk";
+
+export type SleepPhase = "awake" | "drowsy" | "asleep";
 
 interface CompanionEyesProps {
   /** Sizing preset for collapsed pill, active capsule, orb, tray, mini-orb, hero, or Antigravity monitor. */
@@ -38,12 +46,22 @@ interface CompanionEyesProps {
   audioPeak?: number; // 0..1
   audioActive?: boolean;
   boostWarm?: boolean; // >100% volume boost amber glow
+  volumeBoostActive?: boolean; // active volume drag >100% -> playful braced > < squint
+  volumeMutedActive?: boolean; // active volume 0% / muted -> calm flat - -
   volumeRatio?: number; // 0..1.5 (slightly widens eyes as volume rises)
-  focused?: boolean; // calm narrowed top lids during Lock-In Mode
+  focused?: boolean; // crisp narrowed eyes with subtle inner brow tilt during Lock-In Mode
   thinking?: boolean; // smooth side-to-side scanning gaze when Antigravity runs
   nudgeCue?: boolean; // soft half-lidded gentle blink cue for Break/Water reminders
+  reminderPeek?: boolean; // curious attentive look for reminder pill peek
+  dragActive?: boolean; // distance-aware file dragging reaction
+  dragProximity?: number; // 0 (far) .. 1 (right over orb)
+  pluggedInPulse?: boolean; // brief 2s energetic wide-eyed perk-up on charger plug-in
+  lowBattery?: boolean; // <20% on battery when idle -> slightly droopy tired eyes
+  sleepPhase?: SleepPhase; // idle sleep & wake cycle
+  wakeKey?: number; // increments when waking from sleep -> alert double-blink
   expressionOverride?: EyeExpression; // explicit morph target (e.g. eager / contented / happy in Tray)
   disableBlink?: boolean; // pause ambient blinking during tight gulp/progress beats
+  paused?: boolean; // pause all ambient timers when hidden (e.g. fullscreen auto-hide)
   reaction?: CompanionReaction | null;
 }
 
@@ -57,6 +75,8 @@ const EYE_PATHS = {
   idle: "M -5.2 -8.5 C -5.2 -15.4 5.2 -15.4 5.2 -8.5 C 5.2 -2.8 5.2 2.8 5.2 8.5 C 5.2 15.4 -5.2 15.4 -5.2 8.5 C -5.2 2.8 -5.2 -2.8 -5.2 -8.5 Z",
   eager:
     "M -6.3 -9.8 C -6.3 -17.4 6.3 -17.4 6.3 -9.8 C 6.3 -3.3 6.3 3.3 6.3 9.8 C 6.3 17.4 -6.3 17.4 -6.3 9.8 C -6.3 3.3 -6.3 -3.3 -6.3 -9.8 Z",
+  perk:
+    "M -6.6 -10.4 C -6.6 -18.2 6.6 -18.2 6.6 -10.4 C 6.6 -3.6 6.6 3.6 6.6 10.4 C 6.6 18.2 -6.6 18.2 -6.6 10.4 C -6.6 3.6 -6.6 -3.6 -6.6 -10.4 Z",
   curiousTall:
     "M -5.4 -10.2 C -5.4 -17.4 5.4 -17.4 5.4 -10.2 C 5.4 -3.4 5.4 3.4 5.4 10.2 C 5.4 17.4 -5.4 17.4 -5.4 10.2 C -5.4 3.4 -5.4 -3.4 -5.4 -10.2 Z",
   curiousSoft:
@@ -69,6 +89,18 @@ const EYE_PATHS = {
     "M -6.4 -3.2 C -4.8 -5.4 4.8 -5.4 6.4 -3.2 C 6.6 1.2 6.4 4.4 6.0 7.2 C 5.2 12.6 -5.2 12.6 -6.0 7.2 C -6.4 4.4 -6.6 1.2 -6.4 -3.2 Z",
   sleepy:
     "M -6.8 -0.8 C -4.4 -2.8 4.4 -2.8 6.8 -0.8 C 7.0 1.4 6.8 3.0 6.2 4.8 C 4.8 9.2 -4.8 9.2 -6.2 4.8 C -6.8 3.0 -7.0 1.4 -6.8 -0.8 Z",
+  drowsy:
+    "M -6.6 -1.4 C -4.2 -2.6 4.2 -2.6 6.6 -1.4 C 7.0 1.0 6.6 3.0 5.8 4.8 C 4.2 8.2 -4.2 8.2 -5.8 4.8 C -6.6 3.0 -7.0 1.0 -6.6 -1.4 Z",
+  sleep:
+    "M -8.6 -1.2 C -4.4 9.8 4.4 9.8 8.6 -1.2 C 9.2 -2.8 6.8 -3.8 5.6 -2.0 C 2.6 4.4 -2.6 4.4 -5.6 -2.0 C -6.8 -3.8 -9.2 -2.8 -8.6 -1.2 Z",
+  tired:
+    "M -5.8 -3.8 C -4.0 -6.4 4.0 -6.4 5.8 -3.8 C 6.2 0.2 6.0 3.8 5.5 6.8 C 4.4 11.4 -4.4 11.4 -5.5 6.8 C -6.0 3.8 -6.2 0.2 -5.8 -3.8 Z",
+  bracedLeft:
+    "M -5.8 -7.4 C -0.4 -4.0 3.8 -1.8 6.2 0.0 C 3.8 1.8 -0.4 4.0 -5.8 7.4 C -7.4 6.2 -2.8 1.8 -0.2 0.0 C -2.8 -1.8 -7.4 -6.2 -5.8 -7.4 Z",
+  bracedRight:
+    "M 5.8 -7.4 C 0.4 -4.0 -3.8 -1.8 -6.2 0.0 C -3.8 1.8 0.4 4.0 5.8 7.4 C 7.4 6.2 2.8 1.8 0.2 0.0 C 2.8 -1.8 7.4 -6.2 5.8 -7.4 Z",
+  muted:
+    "M -7.6 -1.6 C -4.0 -1.9 4.0 -1.9 7.6 -1.6 C 8.4 -0.8 8.4 0.8 7.6 1.6 C 4.0 1.9 -4.0 1.9 -7.6 1.6 C -8.4 0.8 -8.4 -0.8 -7.6 -1.6 Z",
   blink:
     "M -6.2 -0.6 C -4.0 -2.1 4.0 -2.1 6.2 -0.6 C 6.6 -0.2 6.6 0.2 6.2 0.6 C 4.0 2.1 -4.0 2.1 -6.2 0.6 C -6.6 0.2 -6.6 -0.2 -6.2 -0.6 Z",
 } as const;
@@ -80,6 +112,59 @@ const TRACKING_SPRING = {
 };
 
 const EXPRESSION_EASE = [0.22, 1, 0.36, 1] as const;
+
+/**
+ * Pure prioritized state machine so moods blend seamlessly without ever fighting:
+ *   1. Active Drag / Volume Boost / Mute / Poke / Reminder Peek
+ *   2. Lock-In / Music Groove
+ *   3. Charger / Low Battery
+ *   4. Idle Sleep
+ *   5. Resting
+ */
+function resolveEyeExpression(input: {
+  expressionOverride?: EyeExpression;
+  dragActive: boolean;
+  dragProximity: number;
+  volumeBoostActive: boolean;
+  volumeMutedActive: boolean;
+  happyActive: boolean;
+  nudgeCue: boolean;
+  reminderPeek: boolean;
+  thinking: boolean;
+  focused: boolean;
+  audioActive: boolean;
+  pluggedInPulse: boolean;
+  lowBattery: boolean;
+  sleepPhase: SleepPhase;
+  hovered: boolean;
+}): EyeExpression {
+  if (input.expressionOverride) return input.expressionOverride;
+
+  // Priority 1: Active Drag / Volume Boost / Mute / Poke / Reminder Peek
+  if (input.dragActive) return input.dragProximity > 0.38 ? "eager" : "curious";
+  if (input.volumeBoostActive) return "braced";
+  if (input.volumeMutedActive) return "muted";
+  if (input.happyActive) return "happy";
+  if (input.nudgeCue) return "sleepy";
+  if (input.reminderPeek) return "curious";
+
+  // Priority 2: Lock-In / Thinking / Music Groove
+  if (input.thinking) return "thinking";
+  if (input.focused) return "focused";
+  if (input.audioActive) return "vibing";
+
+  // Priority 3: Charger / Low Battery
+  if (input.pluggedInPulse) return "perk";
+  if (input.lowBattery && input.sleepPhase === "awake") return "tired";
+
+  // Priority 4: Idle Sleep
+  if (input.sleepPhase === "asleep") return "sleep";
+  if (input.sleepPhase === "drowsy") return "drowsy";
+
+  // Priority 5: Resting
+  if (input.hovered) return "curious";
+  return "idle";
+}
 
 /**
  * Reusable organic circular bubble bounce hook.
@@ -141,7 +226,7 @@ export function useOrbBounce(bounceKey?: number, enableIdleBob = false) {
 /**
  * Minimalist, genuinely expressive vector eyes (eyes only, no mouth).
  * IMPORTANT: Each eye's horizontal translation lives on an OUTER static `<g>`
- * so Framer Motion's `animate={{ scaleX, scaleY }}` on the inner `<motion.g>`
+ * so Framer Motion's `animate={{ scaleX, scaleY, rotate }}` on the inner `<motion.g>`
  * never overwrites the SVG `transform="translate(...)"` attribute.
  */
 export function CompanionEyes({
@@ -152,12 +237,22 @@ export function CompanionEyes({
   audioPeak = 0,
   audioActive = false,
   boostWarm = false,
+  volumeBoostActive = false,
+  volumeMutedActive = false,
   volumeRatio = 0.5,
   focused = false,
   thinking = false,
   nudgeCue = false,
+  reminderPeek = false,
+  dragActive = false,
+  dragProximity = 0,
+  pluggedInPulse = false,
+  lowBattery = false,
+  sleepPhase = "awake",
+  wakeKey = 0,
   expressionOverride,
   disableBlink = false,
+  paused = false,
   reaction = null,
 }: CompanionEyesProps) {
   const [blinking, setBlinking] = useState(false);
@@ -176,9 +271,62 @@ export function CompanionEyes({
     setSmoothPeak((prev) => prev * 0.78 + Math.min(1, audioPeak) * 0.22);
   }, [audioActive, audioPeak]);
 
-  // Organic randomized blinking (every 4–7s in idle, slower & steadier in focused, gentle cue on nudge).
+  const expression = resolveEyeExpression({
+    expressionOverride,
+    dragActive,
+    dragProximity,
+    volumeBoostActive,
+    volumeMutedActive,
+    happyActive,
+    nudgeCue,
+    reminderPeek,
+    thinking,
+    focused,
+    audioActive,
+    pluggedInPulse,
+    lowBattery,
+    sleepPhase,
+    hovered,
+  });
+
+  // Alert double-blink whenever waking up from idle sleep.
+  const prevWakeKeyRef = useRef(wakeKey);
   useEffect(() => {
-    if (disableBlink) {
+    if (wakeKey === prevWakeKeyRef.current) return;
+    prevWakeKeyRef.current = wakeKey;
+    if (wakeKey <= 0 || disableBlink) return;
+
+    let t1: number | undefined;
+    let t2: number | undefined;
+    let t3: number | undefined;
+    setBlinking(true);
+    t1 = window.setTimeout(() => {
+      setBlinking(false);
+      t2 = window.setTimeout(() => {
+        setBlinking(true);
+        t3 = window.setTimeout(() => setBlinking(false), 140);
+      }, 145);
+    }, 140);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      window.clearTimeout(t3);
+    };
+  }, [wakeKey, disableBlink]);
+
+  // Organic randomized blinking (paused during sleep, braced, muted, happy, paused, or disableBlink).
+  const suppressAmbientBlink =
+    paused ||
+    disableBlink ||
+    expression === "sleep" ||
+    expression === "happy" ||
+    expression === "contented" ||
+    expression === "braced" ||
+    expression === "muted" ||
+    dragActive;
+
+  useEffect(() => {
+    if (suppressAmbientBlink) {
       setBlinking(false);
       return;
     }
@@ -187,13 +335,16 @@ export function CompanionEyes({
     let cancelled = false;
 
     const scheduleBlink = () => {
-      const delay = nudgeCue
-        ? 2200 + Math.random() * 1100
-        : focused
-          ? 5600 + Math.random() * 2800
-          : thinking
-            ? 3800 + Math.random() * 2600
-            : 4000 + Math.random() * 3000;
+      const delay =
+        nudgeCue || expression === "drowsy"
+          ? 2200 + Math.random() * 1100
+          : expression === "tired"
+            ? 3200 + Math.random() * 1800
+            : focused
+              ? 5600 + Math.random() * 2800
+              : thinking
+                ? 3800 + Math.random() * 2600
+                : 4000 + Math.random() * 3000;
 
       blinkTimer = window.setTimeout(() => {
         if (cancelled) return;
@@ -224,11 +375,11 @@ export function CompanionEyes({
       window.clearTimeout(blinkTimer);
       window.clearTimeout(openTimer);
     };
-  }, [nudgeCue, focused, thinking, disableBlink]);
+  }, [nudgeCue, focused, thinking, suppressAmbientBlink, expression]);
 
   // Calm, smooth side-to-side reading/scanning gaze when thinking (Antigravity running).
   useEffect(() => {
-    if (!thinking) {
+    if (paused || !thinking || dragActive || volumeBoostActive || volumeMutedActive) {
       setScanX(0);
       return;
     }
@@ -239,17 +390,23 @@ export function CompanionEyes({
       setScanX(dir * (0.38 + Math.random() * 0.2));
     }, 1650);
     return () => window.clearInterval(id);
-  }, [thinking]);
+  }, [paused, thinking, dragActive, volumeBoostActive, volumeMutedActive]);
 
   // Slow, relaxed ambient gaze drift in idle / active / hero modes.
   useEffect(() => {
     if (
+      paused ||
       variant === "face" ||
       variant === "monitor" ||
       variant === "mini" ||
       variant === "miniPop" ||
       focused ||
       thinking ||
+      dragActive ||
+      expression === "sleep" ||
+      expression === "drowsy" ||
+      expression === "braced" ||
+      expression === "muted" ||
       expressionOverride
     ) {
       setAutoGlance({ x: 0, y: 0 });
@@ -284,7 +441,7 @@ export function CompanionEyes({
       window.clearTimeout(glanceTimer);
       window.clearTimeout(resetTimer);
     };
-  }, [variant, focused, thinking, expressionOverride]);
+  }, [paused, variant, focused, thinking, dragActive, expression, expressionOverride]);
 
   // Smooth happy arch or soft wink reactions.
   const lastReactionIdRef = useRef(0);
@@ -305,49 +462,44 @@ export function CompanionEyes({
     return undefined;
   }, [reaction]);
 
-  // Resolve current high-level expression priority.
-  const expression: EyeExpression = expressionOverride
-    ? expressionOverride
-    : happyActive
-      ? "happy"
-      : nudgeCue
-        ? "sleepy"
-        : hovered
-          ? "curious"
-          : thinking
-            ? "thinking"
-            : focused
-              ? "focused"
-              : audioActive
-                ? "vibing"
-                : "idle";
-
   // Target gaze coordinates (-1..1).
   const isTrackingVariant =
     variant === "face" || variant === "hero" || variant === "tray" || variant === "ready";
-  const targetLookX = thinking
-    ? scanX
-    : isTrackingVariant
-      ? reaction?.kind === "glance" && typeof reaction.glanceX === "number"
-        ? reaction.glanceX
-        : lookX
-      : variant === "monitor"
+  const targetLookX =
+    expression === "sleep" || expression === "braced" || expression === "muted"
+      ? 0
+      : dragActive
         ? lookX
-        : hovered
-          ? lookX * 0.72
-          : autoGlance.x;
+        : expression === "thinking"
+          ? scanX
+          : isTrackingVariant
+            ? reaction?.kind === "glance" && typeof reaction.glanceX === "number"
+              ? reaction.glanceX
+              : lookX
+            : variant === "monitor"
+              ? lookX
+              : hovered
+                ? lookX * 0.72
+                : autoGlance.x;
 
-  const targetLookY = thinking
-    ? 0.06
-    : isTrackingVariant
-      ? reaction?.kind === "glance" && typeof reaction.glanceY === "number"
-        ? reaction.glanceY
-        : lookY
-      : variant === "monitor"
+  const targetLookY =
+    expression === "sleep" || expression === "braced" || expression === "muted"
+      ? expression === "sleep"
+        ? 0.25
+        : 0
+      : dragActive
         ? lookY
-        : hovered
-          ? lookY * 0.45
-          : autoGlance.y;
+        : expression === "thinking"
+          ? 0.06
+          : isTrackingVariant
+            ? reaction?.kind === "glance" && typeof reaction.glanceY === "number"
+              ? reaction.glanceY
+              : lookY
+            : variant === "monitor"
+              ? lookY
+              : hovered
+                ? lookY * 0.45
+                : autoGlance.y;
 
   // Silky damped Framer Motion springs for cursor tracking (never snaps to cursor jumps).
   const rawX = useMotionValue(targetLookX);
@@ -424,6 +576,9 @@ export function CompanionEyes({
   const leftPerspective = clampedX > 0 ? 1 - clampedX * 0.2 : 1 + Math.abs(clampedX) * 0.06;
   const rightPerspective = clampedX < 0 ? 1 - Math.abs(clampedX) * 0.2 : 1 + clampedX * 0.06;
 
+  // Distance-aware drag scaling: widens eagerly as a dragged file gets close to the orb.
+  const dragScale = dragActive ? 1 + Math.max(0, Math.min(1, dragProximity)) * 0.22 : 1;
+
   // Slight volume widening inside the expanded face orb.
   const volBoost =
     variant === "face" ? Math.max(0.94, Math.min(1.16, 0.96 + volumeRatio * 0.12)) : 1;
@@ -431,14 +586,21 @@ export function CompanionEyes({
   // Soft audio breathing (never jittery or spiky).
   const vibeBob = expression === "vibing" ? -Math.min(2.2, smoothPeak * 2.4) : 0;
   const vibeScaleY = expression === "vibing" ? 1 + Math.min(0.11, smoothPeak * 0.14) : 1;
-  const happyLift = expression === "happy" ? -3.0 * eyeScale : expression === "contented" ? 1.5 * eyeScale : 0;
+  const happyLift =
+    expression === "happy"
+      ? -3.0 * eyeScale
+      : expression === "contented" || expression === "sleep"
+        ? 1.5 * eyeScale
+        : 0;
 
   // Choose left/right target morph paths.
   const basePath = (side: "left" | "right"): string => {
-    if (blinking && !disableBlink && expression !== "contented" && expression !== "happy") {
+    if (blinking && !suppressAmbientBlink) {
       return EYE_PATHS.blink;
     }
-    if (side === "right" && winkActive && !expressionOverride) return EYE_PATHS.happy;
+    if (side === "right" && winkActive && !expressionOverride && !dragActive) {
+      return EYE_PATHS.happy;
+    }
     switch (expression) {
       case "happy":
         return EYE_PATHS.happy;
@@ -446,10 +608,22 @@ export function CompanionEyes({
         return EYE_PATHS.contented;
       case "eager":
         return EYE_PATHS.eager;
+      case "perk":
+        return EYE_PATHS.perk;
       case "focused":
         return EYE_PATHS.focused;
       case "sleepy":
         return EYE_PATHS.sleepy;
+      case "drowsy":
+        return EYE_PATHS.drowsy;
+      case "sleep":
+        return EYE_PATHS.sleep;
+      case "tired":
+        return EYE_PATHS.tired;
+      case "braced":
+        return side === "left" ? EYE_PATHS.bracedLeft : EYE_PATHS.bracedRight;
+      case "muted":
+        return EYE_PATHS.muted;
       case "curious":
         if (clampedX >= 0) {
           return side === "right" ? EYE_PATHS.curiousTall : EYE_PATHS.curiousSoft;
@@ -462,17 +636,86 @@ export function CompanionEyes({
 
   const leftPath = basePath("left");
   const rightPath = basePath("right");
-  const curiousLean = expression === "curious" ? clampedX * 3.5 : 0;
 
-  const eyeColor = boostWarm ? "#FDE68A" : "#FFFFFF";
-  const eyeGlow = boostWarm
-    ? "drop-shadow(0 0 8px rgba(251, 191, 36, 0.72))"
-    : "drop-shadow(0 0 5px rgba(255, 255, 255, 0.24))";
+  // Subtle per-eye inner brow tilt for Lock-In focus and drooping outer tilt for low-battery tired.
+  const leftEyeRotate = expression === "focused" ? 7 : expression === "tired" ? -6 : 0;
+  const rightEyeRotate = expression === "focused" ? -7 : expression === "tired" ? 6 : 0;
 
-  // Smooth ~380ms morph for expressions, soft ~170ms curve for blinks.
+  // Subtle lean toward incoming dragged file or curious glance.
+  const bodyLean = dragActive
+    ? clampedX * (4.5 + dragProximity * 4.5)
+    : expression === "curious"
+      ? clampedX * 3.5
+      : 0;
+
+  const eyeColor =
+    boostWarm || expression === "braced"
+      ? "#FDE68A"
+      : expression === "perk"
+        ? "#D1FAE5"
+        : expression === "sleep"
+          ? "rgba(255, 255, 255, 0.86)"
+          : "#FFFFFF";
+  const eyeGlow =
+    boostWarm || expression === "braced"
+      ? "drop-shadow(0 0 8px rgba(251, 191, 36, 0.72))"
+      : expression === "perk"
+        ? "drop-shadow(0 0 8px rgba(52, 211, 153, 0.65))"
+        : "drop-shadow(0 0 5px rgba(255, 255, 255, 0.24))";
+
+  // Smooth ~380ms morph for expressions, slower ~550ms droop for sleep, soft ~150ms curve for blinks.
   const pathTransition = blinking
-    ? { duration: 0.17, ease: [0.4, 0, 0.2, 1] as const }
-    : { duration: 0.38, ease: EXPRESSION_EASE };
+    ? { duration: 0.15, ease: [0.4, 0, 0.2, 1] as const }
+    : expression === "drowsy" || expression === "sleep"
+      ? { duration: 0.62, ease: EXPRESSION_EASE }
+      : expression === "braced" || expression === "muted"
+        ? { duration: 0.24, ease: EXPRESSION_EASE }
+        : { duration: 0.38, ease: EXPRESSION_EASE };
+
+  // Subtle music groove animation (pauses immediately when audio stops).
+  const grooveAnimate =
+    expression === "vibing"
+      ? {
+          y: [happyLift + vibeBob, happyLift + vibeBob - 1.9, happyLift + vibeBob],
+          rotate: [-1.4, 1.4, -1.4],
+        }
+      : expression === "sleep"
+        ? {
+            y: [happyLift, happyLift + 0.8, happyLift],
+            scaleY: [0.94, 1.07, 0.94],
+            opacity: [0.78, 0.96, 0.78],
+          }
+        : expression === "perk"
+          ? {
+              y: [happyLift - 2.6, happyLift],
+              scale: [1.08, 1.02],
+              rotate: 0,
+            }
+          : {
+              y: happyLift + vibeBob,
+              rotate: bodyLean,
+              scale: 1,
+              scaleY: 1,
+              opacity: 1,
+            };
+
+  const grooveTransition =
+    expression === "vibing"
+      ? {
+          y: { duration: 1.55, repeat: Infinity, ease: "easeInOut" as const },
+          rotate: { duration: 3.1, repeat: Infinity, ease: "easeInOut" as const },
+        }
+      : expression === "sleep"
+        ? {
+            duration: 3.8,
+            repeat: Infinity,
+            ease: "easeInOut" as const,
+          }
+        : expression === "perk"
+          ? { type: "spring" as const, stiffness: 260, damping: 20 }
+          : { duration: 0.42, ease: EXPRESSION_EASE };
+
+  const shapeScale = expression === "happy" || expression === "contented" ? 1.06 : volBoost * 0.98;
 
   return (
     <motion.div
@@ -485,22 +728,21 @@ export function CompanionEyes({
         viewBox="-34 -22 68 44"
         overflow="visible"
         aria-hidden="true"
-        animate={{
-          y: happyLift + vibeBob,
-          rotate: curiousLean,
-        }}
-        transition={{
-          duration: 0.42,
-          ease: EXPRESSION_EASE,
-        }}
+        initial={false}
+        animate={grooveAnimate}
+        transition={grooveTransition}
         style={{ filter: eyeGlow, display: "block" }}
       >
         {/* Left Eye: static outer group holds translate so Framer Motion never overwrites it */}
         <g key="eye-left" transform="translate(-14.5, 0)">
           <motion.g
             animate={{
-              scaleX: leftPerspective * (expression === "happy" || expression === "contented" ? 1.06 : volBoost * 0.98),
-              scaleY: vibeScaleY * (expression === "happy" || expression === "contented" ? 1.0 : volBoost),
+              scaleX: leftPerspective * shapeScale * dragScale,
+              scaleY:
+                vibeScaleY *
+                (expression === "happy" || expression === "contented" ? 1.0 : volBoost) *
+                dragScale,
+              rotate: leftEyeRotate,
             }}
             transition={{ duration: 0.36, ease: EXPRESSION_EASE }}
             style={{ originX: "0px", originY: "0px" }}
@@ -519,8 +761,12 @@ export function CompanionEyes({
         <g key="eye-right" transform="translate(14.5, 0)">
           <motion.g
             animate={{
-              scaleX: rightPerspective * (expression === "happy" || expression === "contented" ? 1.06 : volBoost * 0.98),
-              scaleY: vibeScaleY * (expression === "happy" || expression === "contented" ? 1.0 : volBoost),
+              scaleX: rightPerspective * shapeScale * dragScale,
+              scaleY:
+                vibeScaleY *
+                (expression === "happy" || expression === "contented" ? 1.0 : volBoost) *
+                dragScale,
+              rotate: rightEyeRotate,
             }}
             transition={{ duration: 0.36, ease: EXPRESSION_EASE }}
             style={{ originX: "0px", originY: "0px" }}

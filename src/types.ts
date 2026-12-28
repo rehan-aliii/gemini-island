@@ -1,7 +1,10 @@
 export const ISLAND_GEOMETRY = {
   idlePillWidth: 118,
+  widgetPillWidth: 152,
+  widgetEventPillWidth: 196,
   activePillWidth: 248,
   mediaPillWidth: 340,
+  reminderPillWidth: 340,
   pillHeight: 40,
   pillBackdropStripWidth: 420,
   pillBackdropStripHeight: 44,
@@ -22,16 +25,138 @@ export const ISLAND_GEOMETRY = {
 
 export type PillMode =
   | "idle"
+  | "widget_pill"
+  | "widget_event_pill"
   | "active_pill"
   | "media_pill"
+  | "reminder_pill"
   | "expanded"
   | "expanded_calendar";
+
+export type CollapsedWidgetMode =
+  | "none"
+  | "weather"
+  | "next_event"
+  | "battery"
+  | "clock";
+
+export type HotkeyActionId =
+  | "toggle_pill"
+  | "snip_tray"
+  | "send_phone"
+  | "toggle_lockin";
+
+export interface HotkeyActionConfig {
+  enabled: boolean;
+  shortcut: string;
+}
+
+export interface HotkeysConfig {
+  enabled: boolean;
+  disableInFullscreen: boolean;
+  togglePill: HotkeyActionConfig;
+  snipTray: HotkeyActionConfig;
+  sendPhone: HotkeyActionConfig;
+  toggleLockin: HotkeyActionConfig;
+}
+
+export interface HotkeyActionStatus {
+  registered: boolean;
+  conflict: boolean;
+  error: string | null;
+}
+
+export interface HotkeysStatus {
+  suspendedFullscreen: boolean;
+  capturing: boolean;
+  actions: Partial<Record<HotkeyActionId, HotkeyActionStatus>>;
+}
+
+export const DEFAULT_HOTKEYS_CONFIG: HotkeysConfig = {
+  enabled: false,
+  disableInFullscreen: true,
+  togglePill: { enabled: true, shortcut: "Alt+Space" },
+  snipTray: { enabled: true, shortcut: "Alt+Shift+S" },
+  sendPhone: { enabled: true, shortcut: "Alt+Shift+P" },
+  toggleLockin: { enabled: true, shortcut: "Alt+Shift+L" },
+};
 
 export type ActivityMode = "idle" | "media" | "gemini";
 
 export type AccentKind = "idle" | "gemini" | "spotify" | "youtube" | "audio";
 
 export type IslandTheme = "glass" | "obsidian";
+
+export type GlassPreset = "clear" | "smoked" | "frosted";
+
+export interface GlassPresetSpec {
+  id: GlassPreset;
+  label: string;
+  tagline: string;
+  defaultBlur: number;
+  defaultOpacity: number;
+  baseRgb: string;
+  washGradient: string;
+  rimBorder: string;
+  topHighlight: string;
+  saturate: number;
+  brightness: number;
+}
+
+export const GLASS_PRESETS: Record<GlassPreset, GlassPresetSpec> = {
+  clear: {
+    id: "clear",
+    label: "Clear Crystal",
+    tagline: "Pure neutral frost",
+    defaultBlur: 10,
+    defaultOpacity: 34,
+    baseRgb: "24, 26, 30",
+    washGradient:
+      "linear-gradient(180deg, rgba(255,255,255,0.12) 0%, rgba(255,255,255,0.03) 38%, rgba(16,18,22,0.16) 100%)",
+    rimBorder: "rgba(255, 255, 255, 0.22)",
+    topHighlight:
+      "linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.22) 50%, transparent 100%)",
+    saturate: 145,
+    brightness: 0.84,
+  },
+  smoked: {
+    id: "smoked",
+    label: "Smoked Glass",
+    tagline: "High-contrast dark tint",
+    defaultBlur: 14,
+    defaultOpacity: 56,
+    baseRgb: "11, 12, 16",
+    washGradient:
+      "linear-gradient(180deg, rgba(255,255,255,0.07) 0%, rgba(10,11,15,0.24) 44%, rgba(6,7,10,0.42) 100%)",
+    rimBorder: "rgba(255, 255, 255, 0.16)",
+    topHighlight:
+      "linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.16) 50%, transparent 100%)",
+    saturate: 125,
+    brightness: 0.72,
+  },
+  frosted: {
+    id: "frosted",
+    label: "Frosted Ice",
+    tagline: "Velvety heavy frost",
+    defaultBlur: 22,
+    defaultOpacity: 30,
+    baseRgb: "28, 32, 38",
+    washGradient:
+      "linear-gradient(180deg, rgba(255,255,255,0.20) 0%, rgba(235,244,255,0.08) 42%, rgba(20,24,30,0.18) 100%)",
+    rimBorder: "rgba(255, 255, 255, 0.34)",
+    topHighlight:
+      "linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.42) 50%, transparent 100%)",
+    saturate: 155,
+    brightness: 0.90,
+  },
+};
+
+export interface PowerStatus {
+  onAc: boolean;
+  batteryPercent: number | null;
+  hasBattery: boolean;
+  justPluggedIn: boolean;
+}
 
 export type SlideId =
   | "home"
@@ -266,7 +391,70 @@ export interface AppPreferences {
   workspaceTool: WorkspaceToolId;
   customToolName: string;
   customToolTarget: string;
+  glassPreset: GlassPreset;
+  blurStrength: number;
+  glassOpacity: number;
+  cursorSheenEnabled: boolean;
+  adaptiveAlbumGlow: boolean;
+  idleSleepEnabled: boolean;
+  collapsedWidget: CollapsedWidgetMode;
+  fullscreenAutoHide: boolean;
+  autoCheckUpdates: boolean;
+  hotkeys: HotkeysConfig;
 }
+
+export type UpdaterRunState =
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "available"
+  | "downloading"
+  | "verifying"
+  | "installing"
+  | "error";
+
+export interface UpdaterStatus {
+  currentVersion: string;
+  state: UpdaterRunState;
+  availableVersion: string | null;
+  releaseUrl: string | null;
+  releaseNotes: string | null;
+  installMode: "installed" | "portable";
+  assetName: string | null;
+  assetSizeBytes: number | null;
+  checksumAvailable: boolean;
+  progressPercent: number;
+  statusMessage: string | null;
+  errorMessage: string | null;
+  lastCheckedAt: number | null;
+  peekVisible: boolean;
+  isTestBanner: boolean;
+  repoSlug: string;
+}
+
+export interface UpdaterProgressPayload {
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  phase: "downloading" | "verifying" | "launching";
+  message: string;
+}
+
+export interface UpdaterActionResult {
+  ok: boolean;
+  simulated: boolean;
+  message: string;
+}
+
+export const DEFAULT_VISUAL_PREFS = {
+  glassPreset: "clear" as GlassPreset,
+  blurStrength: 10,
+  glassOpacity: 34,
+  cursorSheenEnabled: true,
+  adaptiveAlbumGlow: true,
+  idleSleepEnabled: true,
+  collapsedWidget: "none" as CollapsedWidgetMode,
+} as const;
 
 export interface LaunchResult {
   action: "focused" | "launched";
@@ -476,4 +664,71 @@ export interface AntigravitySnapshot {
   antigravityWindowFound: boolean;
   antigravityInstalled?: boolean;
   gitAvailable: boolean;
+}
+
+export interface PhoneTransferSession {
+  sessionId: number;
+  kind: "file" | "files" | "url" | "text";
+  title: string;
+  subtitle: string;
+  url: string;
+  qrSvg: string;
+  lanIp: string;
+  port: number;
+  expiresInSecs: number;
+  fileCount: number;
+  totalBytes: number;
+  previewText: string | null;
+  demo: boolean;
+}
+
+export interface PhoneTransferStatusPayload {
+  sessionId: number;
+  state: "ready" | "connected" | "completed" | "expired" | "closed" | "error";
+  downloadedCount: number;
+  totalCount: number;
+  message: string;
+}
+
+export interface TaskReminderPrefs {
+  enabled: boolean;
+  intervalMinutes: number;
+  mutedTaskIds: string[];
+  nextRemindAt: number | null;
+}
+
+export interface SnipResult {
+  ok: boolean;
+  cancelled: boolean;
+  path: string | null;
+  name: string | null;
+  width: number;
+  height: number;
+  sizeBytes: number;
+  copiedToClipboard: boolean;
+  error: string | null;
+}
+
+export interface FileToolsCapabilities {
+  ffmpegAvailable: boolean;
+}
+
+export interface ConvertResult {
+  ok: boolean;
+  outputFile: TrayFileItem | null;
+  inputBytes: number;
+  outputBytes: number;
+  savedBytes: number;
+  savedPercent: number;
+  summary: string;
+  error: string | null;
+}
+
+export interface TrayConvertBanner {
+  summary: string;
+  inputBytes: number;
+  outputBytes: number;
+  savedPercent: number;
+  outputPath: string;
+  savedToDesktop?: boolean;
 }
