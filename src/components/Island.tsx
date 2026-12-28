@@ -3,6 +3,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type CSSProperties,
   type PointerEvent,
   type WheelEvent,
 } from "react";
@@ -67,6 +68,7 @@ import { useFocusMode } from "../lib/useFocusMode";
 import {
   ISLAND_GEOMETRY,
   SLIDE_ORDER,
+  normalizePositionPreset,
   type ActivityState,
   type AntigravitySnapshot,
   type AppPreferences,
@@ -291,6 +293,7 @@ export function Island() {
   const [offsets, setOffsets] = useState<WindowOffsets>({
     marginLeft: 12,
     marginBottom: 4,
+    marginTop: 8,
     positionPreset: "bottom-left",
   });
   const [displayInfo, setDisplayInfo] = useState<DisplayInfo | null>(null);
@@ -343,6 +346,29 @@ export function Island() {
 
   const themeRef = useRef(theme);
   themeRef.current = theme;
+
+  const offsetsRef = useRef(offsets);
+  offsetsRef.current = offsets;
+
+  const activePreset: PositionPreset = normalizePositionPreset(offsets.positionPreset);
+  const horizAlign: "left" | "center" | "right" =
+    activePreset === "bottom-right" ||
+    activePreset === "top-right" ||
+    activePreset === "right-side"
+      ? "right"
+      : activePreset === "top-middle"
+        ? "center"
+        : "left";
+  const vertAlign: "top" | "middle" | "bottom" =
+    activePreset === "top-left" ||
+    activePreset === "top-middle" ||
+    activePreset === "top-right"
+      ? "top"
+      : activePreset === "left-side" || activePreset === "right-side"
+        ? "middle"
+        : "bottom";
+  const isTopAnchor = vertAlign === "top";
+  const isSideAnchor = vertAlign === "middle";
 
   const agendaConnectedRef = useRef(agenda.connected);
   agendaConnectedRef.current = agenda.connected;
@@ -573,9 +599,9 @@ export function Island() {
     }
   }, [isMediaInlinePill, volPopoverOpen]);
 
-  // Keep Rust hit-testing synchronized with the vertical volume line straight above the volume icon.
+  // Keep Rust hit-testing synchronized with the vertical volume line attached to the volume icon.
   const VOL_POPOVER_WIDTH = 34;
-  const VOL_POPOVER_HEIGHT = 150;
+  const VOL_POPOVER_HEIGHT = isSideAnchor ? 136 : 150;
   const VOL_POPOVER_GAP = 8;
   const VOL_POPOVER_X_OFFSET = ISLAND_GEOMETRY.mediaPillWidth - 44;
 
@@ -605,7 +631,7 @@ export function Island() {
         VOL_POPOVER_HEIGHT + VOL_POPOVER_GAP,
       );
     }
-  }, [volPopoverOpen, refreshBackdrop, VOL_POPOVER_X_OFFSET]);
+  }, [volPopoverOpen, refreshBackdrop, VOL_POPOVER_X_OFFSET, VOL_POPOVER_HEIGHT]);
 
   const scheduleCloseVolPopover = useCallback(() => {
     if (volDraggingRef.current) return;
@@ -738,6 +764,7 @@ export function Island() {
         const view = await ipc.getDemoView().catch(() => null);
         setDemoView(view);
         await Promise.allSettled([
+          ipc.getWindowOffsets().then(setOffsets),
           ipc.getDisplayInfo().then(setDisplayInfo),
         ]);
         if (view) {
@@ -798,6 +825,10 @@ export function Island() {
               setStagedFiles(DEMO_TRAY_FILES);
               setTrayStage("ready");
               setActiveSlide("tray");
+              setExpanded(true);
+              break;
+            case "positions":
+              setEditingPosition(true);
               setExpanded(true);
               break;
             default:
@@ -1243,11 +1274,31 @@ export function Island() {
             const dpr = window.devicePixelRatio || 1;
             const lx = payload.position.x / dpr;
             const ly = payload.position.y / dpr;
-            const cardCx = ISLAND_GEOMETRY.padLeft + ISLAND_GEOMETRY.panelWidth / 2;
+            const p = normalizePositionPreset(offsetsRef.current.positionPreset);
+            const hA =
+              p === "bottom-right" || p === "top-right" || p === "right-side"
+                ? "right"
+                : p === "top-middle"
+                  ? "center"
+                  : "left";
+            const vA =
+              p === "top-left" || p === "top-middle" || p === "top-right"
+                ? "top"
+                : p === "left-side" || p === "right-side"
+                  ? "middle"
+                  : "bottom";
+            const cardCx =
+              hA === "right"
+                ? window.innerWidth - ISLAND_GEOMETRY.padLeft - ISLAND_GEOMETRY.panelWidth / 2
+                : hA === "center"
+                  ? window.innerWidth / 2
+                  : ISLAND_GEOMETRY.padLeft + ISLAND_GEOMETRY.panelWidth / 2;
             const cardCy =
-              window.innerHeight -
-              ISLAND_GEOMETRY.padBottom -
-              ISLAND_GEOMETRY.panelHeight / 2;
+              vA === "top"
+                ? ISLAND_GEOMETRY.padBottom + ISLAND_GEOMETRY.panelHeight / 2
+                : vA === "middle"
+                  ? window.innerHeight / 2
+                  : window.innerHeight - ISLAND_GEOMETRY.padBottom - ISLAND_GEOMETRY.panelHeight / 2;
             setLook({
               x: Math.max(-1, Math.min(1, (lx - cardCx) / 240)),
               y: Math.max(-1, Math.min(1, (ly - cardCy) / 140)),
@@ -1688,16 +1739,31 @@ export function Island() {
     marginLeft: number,
     marginBottom: number,
     positionPreset?: PositionPreset,
+    marginTop?: number,
   ) => {
-    const nextPreset: PositionPreset =
-      positionPreset ?? (offsets.positionPreset === "bottom-right" ? "bottom-right" : "bottom-left");
-    setOffsets({ marginLeft, marginBottom, positionPreset: nextPreset });
+    const nextPreset: PositionPreset = normalizePositionPreset(
+      positionPreset ?? offsets.positionPreset,
+    );
+    const nextTop = marginTop ?? offsets.marginTop ?? 8;
+    setOffsets({
+      marginLeft,
+      marginBottom,
+      marginTop: nextTop,
+      positionPreset: nextPreset,
+    });
     if (isTauriEnv()) {
-      void ipc.setWindowOffsets(marginLeft, marginBottom, nextPreset).then((next) => {
-        setOffsets(next);
-        refreshPillBackdrop(true);
-        refreshBackdrop(true);
-      });
+      void ipc
+        .setWindowOffsets(marginLeft, marginBottom, nextPreset, nextTop)
+        .then((next) => {
+          setOffsets(next);
+          refreshPillBackdrop(true);
+          refreshBackdrop(true);
+          // Re-capture one beat later in case DWM finishes compositing the repositioned surface.
+          window.setTimeout(() => {
+            refreshPillBackdrop(true);
+            if (expandedRef.current) refreshBackdrop(true);
+          }, 90);
+        });
     }
   };
 
@@ -1709,7 +1775,12 @@ export function Island() {
         refreshBackdrop(true);
       });
     } else {
-      setOffsets({ marginLeft: 12, marginBottom: 4, positionPreset: "bottom-left" });
+      setOffsets({
+        marginLeft: 12,
+        marginBottom: 4,
+        marginTop: 8,
+        positionPreset: "bottom-left",
+      });
     }
   };
 
@@ -1779,7 +1850,110 @@ export function Island() {
     audio.boostAvailable && effectiveVolPct > 100
       ? ((effectiveVolPct - 100) / maxVolPct) * 100
       : 0;
-  const isRightAnchor = offsets.positionPreset === "bottom-right";
+  const volHorizStyle: CSSProperties =
+    horizAlign === "right"
+      ? {
+          right:
+            ISLAND_GEOMETRY.padLeft +
+            (ISLAND_GEOMETRY.mediaPillWidth - VOL_POPOVER_X_OFFSET - VOL_POPOVER_WIDTH),
+        }
+      : horizAlign === "center"
+        ? {
+            left:
+              (ISLAND_GEOMETRY.windowWidth - ISLAND_GEOMETRY.mediaPillWidth) / 2 +
+              VOL_POPOVER_X_OFFSET,
+          }
+        : { left: ISLAND_GEOMETRY.padLeft + VOL_POPOVER_X_OFFSET };
+
+  const volVertStyle: CSSProperties = isTopAnchor
+    ? {
+        top: ISLAND_GEOMETRY.padBottom + ISLAND_GEOMETRY.pillHeight + VOL_POPOVER_GAP,
+        transformOrigin: "top center",
+      }
+    : isSideAnchor
+      ? {
+          bottom:
+            (ISLAND_GEOMETRY.windowHeight + ISLAND_GEOMETRY.pillHeight) / 2 +
+            VOL_POPOVER_GAP,
+          transformOrigin: "bottom center",
+        }
+      : {
+          bottom: ISLAND_GEOMETRY.padBottom + ISLAND_GEOMETRY.pillHeight + VOL_POPOVER_GAP,
+          transformOrigin: "bottom center",
+        };
+
+  const containerPosStyle: CSSProperties = {
+    ...(horizAlign === "right"
+      ? { right: ISLAND_GEOMETRY.padLeft }
+      : horizAlign === "center"
+        ? { left: 0, right: 0, marginLeft: "auto", marginRight: "auto" }
+        : { left: ISLAND_GEOMETRY.padLeft }),
+    ...(vertAlign === "top"
+      ? { top: ISLAND_GEOMETRY.padBottom }
+      : vertAlign === "middle"
+        ? { top: 0, bottom: 0, marginTop: "auto", marginBottom: "auto" }
+        : { bottom: ISLAND_GEOMETRY.padBottom }),
+    transformOrigin: `${horizAlign} ${vertAlign === "middle" ? "center" : vertAlign}`,
+  };
+
+  const backdropImgStyle: CSSProperties = {
+    position: "absolute",
+    ...(horizAlign === "right"
+      ? { right: -ISLAND_GEOMETRY.padLeft }
+      : horizAlign === "center"
+        ? { left: "50%" }
+        : { left: -ISLAND_GEOMETRY.padLeft }),
+    ...(vertAlign === "top"
+      ? { top: -ISLAND_GEOMETRY.padBottom }
+      : vertAlign === "middle"
+        ? { top: "50%" }
+        : { bottom: -ISLAND_GEOMETRY.padBottom }),
+    ...(horizAlign === "center"
+      ? { transform: "translateX(-50%)" }
+      : vertAlign === "middle"
+        ? { transform: "translateY(-50%)" }
+        : {}),
+    width: ISLAND_GEOMETRY.windowWidth,
+    height: ISLAND_GEOMETRY.windowHeight,
+    maxWidth: "none",
+    objectFit: "fill",
+    filter: "blur(10px) saturate(145%) brightness(0.84)",
+    pointerEvents: "none",
+  };
+
+  const pillBackdropImgStyle: CSSProperties = {
+    position: "absolute",
+    ...(horizAlign === "right"
+      ? { right: 0 }
+      : horizAlign === "center"
+        ? { left: "50%" }
+        : { left: 0 }),
+    ...(vertAlign === "top"
+      ? { top: 0 }
+      : vertAlign === "middle"
+        ? { top: "50%" }
+        : { bottom: 0 }),
+    ...(horizAlign === "center"
+      ? { transform: "translateX(-50%)" }
+      : vertAlign === "middle"
+        ? { transform: "translateY(-50%)" }
+        : {}),
+    width: ISLAND_GEOMETRY.pillBackdropStripWidth,
+    height: ISLAND_GEOMETRY.pillBackdropStripHeight,
+    maxWidth: "none",
+    objectFit: "cover",
+    filter: "blur(10px) saturate(145%) brightness(0.84)",
+    pointerEvents: "none",
+  };
+
+  const expandedPanelShift = isTopAnchor
+    ? { y: -4 }
+    : activePreset === "left-side"
+      ? { x: -4 }
+      : activePreset === "right-side"
+        ? { x: 4 }
+        : { y: 4 };
+
   const preferredBrowserLabel =
     preferences.preferredBrowser === "brave"
       ? "Brave"
@@ -1794,14 +1968,14 @@ export function Island() {
   return (
     <MotionConfig reducedMotion="user">
       <div className="relative h-screen w-screen overflow-hidden bg-transparent">
-        {/* ================= VERTICAL HOVER VOLUME LINE (straight up from collapsed pill) ================= */}
+        {/* ================= VERTICAL HOVER VOLUME LINE (adapts upward/downward to screen spot) ================= */}
         <AnimatePresence>
           {isMediaInlinePill && volPopoverOpen && (
             <motion.div
               key="pill-volume-popover"
-              initial={{ opacity: 0, scaleY: 0.72, y: 10 }}
+              initial={{ opacity: 0, scaleY: 0.72, y: isTopAnchor ? -10 : 10 }}
               animate={{ opacity: 1, scaleY: 1, y: 0 }}
-              exit={{ opacity: 0, scaleY: 0.78, y: 8 }}
+              exit={{ opacity: 0, scaleY: 0.78, y: isTopAnchor ? -8 : 8 }}
               transition={{ type: "spring", stiffness: 280, damping: 28 }}
               onMouseEnter={openVolPopover}
               onMouseLeave={scheduleCloseVolPopover}
@@ -1813,13 +1987,10 @@ export function Island() {
               }}
               style={{
                 position: "absolute",
-                ...(isRightAnchor
-                  ? { right: ISLAND_GEOMETRY.padRight + (ISLAND_GEOMETRY.mediaPillWidth - VOL_POPOVER_X_OFFSET - VOL_POPOVER_WIDTH) }
-                  : { left: ISLAND_GEOMETRY.padLeft + VOL_POPOVER_X_OFFSET }),
-                bottom: ISLAND_GEOMETRY.padBottom + ISLAND_GEOMETRY.pillHeight + VOL_POPOVER_GAP,
+                ...volHorizStyle,
+                ...volVertStyle,
                 width: VOL_POPOVER_WIDTH,
                 height: VOL_POPOVER_HEIGHT,
-                transformOrigin: "bottom center",
                 border: `1px solid ${rim.border}`,
                 backgroundColor: isGlass
                   ? "rgba(24, 26, 30, 0.36)"
@@ -1827,16 +1998,20 @@ export function Island() {
                 boxShadow: containerShadow,
                 zIndex: 40,
               }}
-              className="flex flex-col items-center justify-between overflow-hidden rounded-full py-2.5"
+              className={`flex items-center justify-between overflow-hidden rounded-full py-2.5 ${
+                isTopAnchor ? "flex-col-reverse" : "flex-col"
+              }`}
             >
-              {/* Invisible 8px hover bridge down to the pill volume icon */}
+              {/* Invisible 8px hover bridge connecting back to the pill volume icon */}
               <div
                 aria-hidden="true"
                 style={{
                   position: "absolute",
                   left: -6,
                   right: -6,
-                  bottom: -VOL_POPOVER_GAP - 4,
+                  ...(isTopAnchor
+                    ? { top: -VOL_POPOVER_GAP - 4 }
+                    : { bottom: -VOL_POPOVER_GAP - 4 }),
                   height: VOL_POPOVER_GAP + 6,
                 }}
               />
@@ -1967,7 +2142,13 @@ export function Island() {
             !expanded
               ? {
                   scale: 1.025,
-                  y: -1,
+                  x:
+                    activePreset === "left-side"
+                      ? 1
+                      : activePreset === "right-side"
+                        ? -1
+                        : 0,
+                  y: isTopAnchor ? 1 : vertAlign === "bottom" ? -1 : 0,
                   transition: SPRING_HOVER,
                 }
               : undefined
@@ -1991,11 +2172,7 @@ export function Island() {
           onPointerLeave={handleContainerPointerLeave}
           style={{
             position: "absolute",
-            ...(isRightAnchor
-              ? { right: ISLAND_GEOMETRY.padRight }
-              : { left: ISLAND_GEOMETRY.padLeft }),
-            bottom: ISLAND_GEOMETRY.padBottom,
-            transformOrigin: isRightAnchor ? "bottom right" : "bottom left",
+            ...containerPosStyle,
             border: `1px solid ${rim.border}`,
             boxShadow: containerShadow,
             backgroundColor: isGlass
@@ -2016,19 +2193,7 @@ export function Island() {
                   alt=""
                   aria-hidden="true"
                   draggable={false}
-                  style={{
-                    position: "absolute",
-                    ...(isRightAnchor
-                      ? { right: -ISLAND_GEOMETRY.padRight }
-                      : { left: -ISLAND_GEOMETRY.padLeft }),
-                    bottom: -ISLAND_GEOMETRY.padBottom,
-                    width: ISLAND_GEOMETRY.windowWidth,
-                    height: ISLAND_GEOMETRY.windowHeight,
-                    maxWidth: "none",
-                    objectFit: "fill",
-                    filter: "blur(10px) saturate(145%) brightness(0.84)",
-                    pointerEvents: "none",
-                  }}
+                  style={backdropImgStyle}
                 />
               ) : pillBackdropUrl ? (
                 <img
@@ -2036,17 +2201,7 @@ export function Island() {
                   alt=""
                   aria-hidden="true"
                   draggable={false}
-                  style={{
-                    position: "absolute",
-                    ...(isRightAnchor ? { right: 0 } : { left: 0 }),
-                    bottom: 0,
-                    width: ISLAND_GEOMETRY.pillBackdropStripWidth,
-                    height: ISLAND_GEOMETRY.pillBackdropStripHeight,
-                    maxWidth: "none",
-                    objectFit: "cover",
-                    filter: "blur(10px) saturate(145%) brightness(0.84)",
-                    pointerEvents: "none",
-                  }}
+                  style={pillBackdropImgStyle}
                 />
               ) : null}
 
@@ -2323,9 +2478,9 @@ export function Island() {
                 /* ================= STATE 3: EXPANDED TWO-CODE CARD (540 × 275) ================= */
                 <motion.div
                   key="expanded-panel"
-                  initial={{ opacity: 0, y: 4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: 4 }}
+                  initial={{ opacity: 0, ...expandedPanelShift }}
+                  animate={{ opacity: 1, x: 0, y: 0 }}
+                  exit={{ opacity: 0, ...expandedPanelShift }}
                   transition={CONTENT_TRANSITION}
                   onWheel={handleWheel}
                   className="absolute inset-0 flex h-full w-full flex-col"

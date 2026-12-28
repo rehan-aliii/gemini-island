@@ -66,11 +66,13 @@ export const setWindowOffsets = (
   marginLeft: number,
   marginBottom: number,
   positionPreset?: PositionPreset,
+  marginTop?: number,
 ): Promise<WindowOffsets> =>
   invoke("set_window_offsets", {
     marginLeft,
     marginBottom,
     positionPreset: positionPreset ?? null,
+    marginTop: marginTop ?? null,
   });
 
 export const resetWindowOffsets = (): Promise<WindowOffsets> =>

@@ -23,6 +23,7 @@ use tauri::{
 static DEMO_MODE: AtomicBool = AtomicBool::new(false);
 static DEMO_ALLOW_CAPTURE: AtomicBool = AtomicBool::new(false);
 static DEMO_VIEW: OnceLock<Option<String>> = OnceLock::new();
+static DEMO_POSITION: OnceLock<Option<String>> = OnceLock::new();
 
 pub fn is_demo_mode() -> bool {
     DEMO_MODE.load(Ordering::Relaxed)
@@ -30,6 +31,13 @@ pub fn is_demo_mode() -> bool {
 
 pub fn demo_allow_capture() -> bool {
     is_demo_mode() && DEMO_ALLOW_CAPTURE.load(Ordering::Relaxed)
+}
+
+pub fn demo_position() -> Option<&'static str> {
+    if !is_demo_mode() {
+        return None;
+    }
+    DEMO_POSITION.get().and_then(|o| o.as_deref())
 }
 
 #[tauri::command]
@@ -66,8 +74,14 @@ pub fn run() {
             .find_map(|arg| arg.strip_prefix("--demo-view=").map(|s| s.trim().to_string()))
             .filter(|s| !s.is_empty());
         let _ = DEMO_VIEW.set(view);
+        let pos = args
+            .iter()
+            .find_map(|arg| arg.strip_prefix("--demo-position=").map(|s| s.trim().to_string()))
+            .filter(|s| !s.is_empty());
+        let _ = DEMO_POSITION.set(pos);
     } else {
         let _ = DEMO_VIEW.set(None);
+        let _ = DEMO_POSITION.set(None);
     }
 
     let app = tauri::Builder::default()

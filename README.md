@@ -10,7 +10,7 @@ It sits quietly in the corner of your taskbar until you need it—giving you qui
 
 <p>
   <a href="../../releases/latest"><img src="https://img.shields.io/badge/Windows-11-0078D6?style=flat-square&logo=windows11&logoColor=white" alt="Windows 11" /></a>
-  <a href="../../releases/latest"><img src="https://img.shields.io/badge/Release-v1.0.0-6366F1?style=flat-square" alt="Latest Release v1.0.0" /></a>
+  <a href="../../releases/latest"><img src="https://img.shields.io/badge/Release-v1.1.0-6366F1?style=flat-square" alt="Latest Release v1.1.0" /></a>
   <img src="https://img.shields.io/badge/Memory-%3C150%20MB-34D399?style=flat-square" alt="Under 150 MB RAM" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-94A3B8?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -18,6 +18,7 @@ It sits quietly in the corner of your taskbar until you need it—giving you qui
 <p>
   <a href="../../releases/latest"><strong>Download Latest Release</strong></a> ·
   <a href="#a-face-that-reacts-to-you"><strong>The Face</strong></a> ·
+  <a href="#put-it-anywhere-on-your-screen"><strong>Placements</strong></a> ·
   <a href="#features"><strong>Features</strong></a> ·
   <a href="#optional-extras"><strong>Optional Extras</strong></a>
 </p>
@@ -48,6 +49,20 @@ It sits quietly in the corner of your taskbar until you need it—giving you qui
 
 <p align="center">
   Gemini Island isn't just another taskbar bar—it's a little companion that responds naturally throughout your day. It blinks quietly while idle, glances curiously toward your cursor, widens eagerly when you drag a file over, and gives a happy blink once you finish a task or send an attachment.
+</p>
+
+---
+
+## Put It Anywhere on Your Screen
+
+<div align="center">
+
+<img src="docs/screenshots/placements.png" alt="Gemini Island placement options: Bottom Left, Bottom Right, Top Left, Top Middle, Top Right, Left Side, and Right Side" width="760" />
+
+</div>
+
+<p align="center">
+  Pick <strong>bottom left, bottom right, top left, top middle, top right, left side, or right side</strong> right from Settings—and it stays locked right where you put it. Animations, frosted glass, and the volume slider adjust automatically for every spot, even after maximizing windows, fullscreen apps, or restarting your laptop.
 </p>
 
 ---
@@ -97,7 +112,7 @@ It sits quietly in the corner of your taskbar until you need it—giving you qui
       • <strong>Super lightweight</strong>—uses less memory than a single browser tab.<br />
       • <strong>Live weather</strong> for any city, right out of the box.<br />
       • <strong>Google Calendar &amp; Tasks</strong> to glance at your day without opening a browser.<br />
-      • <strong>Works with your taskbar</strong>—left or right corner, standard or custom docks.
+      • <strong>Works wherever you want</strong>—7 screen spots (corners, top middle, or either side) that stay locked to your monitor.
     </td>
   </tr>
 </table>
@@ -166,7 +181,7 @@ Your calendar, tasks, and dragged file drafts connect directly to your own Googl
 
 <br />
 
-- Right-click the tray icon → **Adjust Position/Offset** to switch between **Bottom-Left** and **Bottom-Right** or nudge it pixel-by-pixel to fit any taskbar or dock.
+- Right-click the tray icon → **Adjust Position/Offset** to pick any of the 7 spots (**Bottom Left**, **Bottom Right**, **Top Left**, **Top Middle**, **Top Right**, **Left Side**, or **Right Side**) or nudge the edge spacing pixel-by-pixel to fit any taskbar or dock.
 - Press `Esc` anytime while expanded to tuck it back into the corner.
 - Want to try it with clean sample data? Run `gemini-island.exe --demo` (or `.\scripts\launch-demo.ps1`).
 

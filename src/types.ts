@@ -188,13 +188,45 @@ export interface StudyData {
   spotifyTarget: string;
 }
 
-export type PositionPreset = "bottom-left" | "bottom-right";
+export type PositionPreset =
+  | "bottom-left"
+  | "bottom-right"
+  | "top-left"
+  | "top-middle"
+  | "top-right"
+  | "left-side"
+  | "right-side";
+
+export const ALL_POSITION_PRESETS: PositionPreset[] = [
+  "bottom-left",
+  "bottom-right",
+  "top-left",
+  "top-middle",
+  "top-right",
+  "left-side",
+  "right-side",
+];
+
+export function normalizePositionPreset(raw?: string | null): PositionPreset {
+  switch (raw) {
+    case "bottom-right":
+    case "top-left":
+    case "top-middle":
+    case "top-right":
+    case "left-side":
+    case "right-side":
+      return raw;
+    default:
+      return "bottom-left";
+  }
+}
 
 export type PreferredBrowser = "default" | "brave" | "chrome" | "edge" | "firefox";
 
 export interface WindowOffsets {
   marginLeft: number;
   marginBottom: number;
+  marginTop?: number;
   positionPreset?: PositionPreset;
 }
 
