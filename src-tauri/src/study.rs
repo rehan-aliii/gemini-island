@@ -221,6 +221,18 @@ pub(crate) fn copy_text_native(text: &str) -> Result<(), String> {
     }
 }
 
+pub(crate) fn read_clipboard_text_native() -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        return win32::get_clipboard_text();
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("read_clipboard_text is Windows-only.".into())
+    }
+}
+
 #[tauri::command]
 pub fn copy_to_clipboard(text: String) -> Result<(), String> {
     copy_text_native(&text)
@@ -232,7 +244,7 @@ mod win32 {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::GlobalFree;
     use windows_sys::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+        CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
     };
     use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -310,5 +322,32 @@ mod win32 {
             CloseClipboard();
         }
         Ok(())
+    }
+
+    pub fn get_clipboard_text() -> Result<String, String> {
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return Err("Failed to open Windows clipboard.".into());
+            }
+            let handle = GetClipboardData(CF_UNICODETEXT);
+            if handle.is_null() {
+                CloseClipboard();
+                return Err("Clipboard doesn't contain text or a link.".into());
+            }
+            let ptr = GlobalLock(handle) as *const u16;
+            if ptr.is_null() {
+                CloseClipboard();
+                return Err("Failed to read clipboard memory.".into());
+            }
+            let mut len = 0usize;
+            while *ptr.add(len) != 0 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(ptr, len);
+            let text = String::from_utf16_lossy(slice);
+            GlobalUnlock(handle);
+            CloseClipboard();
+            Ok(text)
+        }
     }
 }

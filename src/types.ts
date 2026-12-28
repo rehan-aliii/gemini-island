@@ -2,6 +2,7 @@ export const ISLAND_GEOMETRY = {
   idlePillWidth: 118,
   activePillWidth: 248,
   mediaPillWidth: 340,
+  reminderPillWidth: 340,
   pillHeight: 40,
   pillBackdropStripWidth: 420,
   pillBackdropStripHeight: 44,
@@ -24,6 +25,7 @@ export type PillMode =
   | "idle"
   | "active_pill"
   | "media_pill"
+  | "reminder_pill"
   | "expanded"
   | "expanded_calendar";
 
@@ -476,4 +478,38 @@ export interface AntigravitySnapshot {
   antigravityWindowFound: boolean;
   antigravityInstalled?: boolean;
   gitAvailable: boolean;
+}
+
+export interface PhoneTransferSession {
+  sessionId: number;
+  kind: "file" | "files" | "url" | "text";
+  title: string;
+  subtitle: string;
+  url: string;
+  qrSvg: string;
+  lanIp: string;
+  port: number;
+  expiresInSecs: number;
+  fileCount: number;
+  totalBytes: number;
+  previewText: string | null;
+  demo: boolean;
+}
+
+export interface PhoneTransferStatusPayload {
+  sessionId: number;
+  state: "ready" | "connected" | "completed" | "expired" | "closed" | "error";
+  downloadedCount: number;
+  totalCount: number;
+  message: string;
+}
+
+export interface ReminderTask {
+  id: string;
+  title: string;
+  completed: boolean;
+  remindEnabled: boolean;
+  intervalMinutes: number;
+  nextRemindAt: number | null;
+  createdAt: number;
 }

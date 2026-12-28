@@ -14,9 +14,11 @@ import type {
   LockInClassItem,
   LyricsResult,
   MediaTrack,
+  PhoneTransferSession,
   PillMode,
   PositionPreset,
   PreferredBrowser,
+  ReminderTask,
   StudyData,
   TrayFileItem,
   TrayStageResult,
@@ -346,3 +348,52 @@ export const removePinnedWeatherLocation = (
 
 export const setWeatherUnit = (unit: WeatherUnit): Promise<WeatherConfig> =>
   invoke("set_weather_unit", { unit });
+
+// Instant Phone Transfer (ephemeral local HTTP + offline SVG QR)
+export const pickTransferFiles = (): Promise<string[]> =>
+  invoke("pick_transfer_files");
+
+export const startPhoneTransferFiles = (
+  paths: string[],
+): Promise<PhoneTransferSession> =>
+  invoke("start_phone_transfer_files", { paths });
+
+export const startPhoneTransferText = (
+  text: string,
+): Promise<PhoneTransferSession> =>
+  invoke("start_phone_transfer_text", { text });
+
+export const startPhoneTransferClipboard = (): Promise<PhoneTransferSession> =>
+  invoke("start_phone_transfer_clipboard");
+
+export const stopPhoneTransfer = (): Promise<void> =>
+  invoke("stop_phone_transfer");
+
+// Periodic Micro-Reminders
+export const loadReminders = (): Promise<ReminderTask[]> =>
+  invoke("load_reminders");
+
+export const addReminder = (
+  title: string,
+  remindEnabled = false,
+  intervalMinutes = 60,
+): Promise<ReminderTask[]> =>
+  invoke("add_reminder", { title, remindEnabled, intervalMinutes });
+
+export const toggleReminderComplete = (id: string): Promise<ReminderTask[]> =>
+  invoke("toggle_reminder_complete", { id });
+
+export const toggleReminderBell = (id: string): Promise<ReminderTask[]> =>
+  invoke("toggle_reminder_bell", { id });
+
+export const setReminderInterval = (
+  id: string,
+  intervalMinutes: number,
+): Promise<ReminderTask[]> =>
+  invoke("set_reminder_interval", { id, intervalMinutes });
+
+export const snoozeReminder = (id: string): Promise<ReminderTask[]> =>
+  invoke("snooze_reminder", { id });
+
+export const deleteReminder = (id: string): Promise<ReminderTask[]> =>
+  invoke("delete_reminder", { id });

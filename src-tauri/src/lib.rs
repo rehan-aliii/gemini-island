@@ -6,7 +6,9 @@ mod gmail;
 mod launcher;
 mod lyrics;
 mod media;
+mod phone_transfer;
 mod process;
+mod reminders;
 mod sand;
 mod study;
 mod weather;
@@ -60,6 +62,7 @@ fn get_demo_view() -> Option<String> {
 
 #[tauri::command]
 fn quit_app(app: AppHandle) {
+    phone_transfer::shutdown_active_server(&app);
     if !is_demo_mode() {
         audio::reset_eq_apo_boost_on_exit();
     }
@@ -100,6 +103,8 @@ pub fn run() {
         .manage(process::AntigravityMonitorState::default())
         .manage(lyrics::LyricsCache::default())
         .manage(weather::WeatherState::default())
+        .manage(phone_transfer::PhoneTransferState::default())
+        .manage(reminders::RemindersState::default())
         .setup(|app| {
             window::init_window(app.handle());
             if !is_demo_mode() {
@@ -140,6 +145,7 @@ pub fn run() {
                     "theme" => window::toggle_theme_from_tray(app_handle),
                     "offset" => window::open_position_editor(app_handle),
                     "quit" => {
+                        phone_transfer::shutdown_active_server(app_handle);
                         audio::reset_eq_apo_boost_on_exit();
                         app_handle.exit(0);
                     }
@@ -258,12 +264,27 @@ pub fn run() {
             weather::toggle_pin_weather_location,
             weather::remove_pinned_weather_location,
             weather::set_weather_unit,
+            // Instant Phone Transfer (ephemeral local HTTP + offline SVG QR)
+            phone_transfer::pick_transfer_files,
+            phone_transfer::start_phone_transfer_files,
+            phone_transfer::start_phone_transfer_text,
+            phone_transfer::start_phone_transfer_clipboard,
+            phone_transfer::stop_phone_transfer,
+            // Periodic Micro-Reminders (persisted local tasks + timed pill peek)
+            reminders::load_reminders,
+            reminders::add_reminder,
+            reminders::toggle_reminder_complete,
+            reminders::toggle_reminder_bell,
+            reminders::set_reminder_interval,
+            reminders::snooze_reminder,
+            reminders::delete_reminder,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Gemini Island");
 
-    app.run(|_app_handle, event| {
+    app.run(|app_handle, event| {
         if let RunEvent::Exit | RunEvent::ExitRequested { .. } = event {
+            phone_transfer::shutdown_active_server(app_handle);
             if !is_demo_mode() {
                 audio::reset_eq_apo_boost_on_exit();
             }

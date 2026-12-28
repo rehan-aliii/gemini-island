@@ -20,6 +20,7 @@ url = "2.5"
 base64 = "0.23"
 sha2 = "0.11"
 getrandom = "0.3"
+qrcodegen = "1.8"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 [target.'cfg(windows)'.dependencies]

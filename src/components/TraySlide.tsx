@@ -2,17 +2,24 @@ import { useEffect, useState } from "react";
 import { AnimatePresence, motion, useAnimationControls } from "framer-motion";
 import {
   Check,
+  Clipboard,
   ExternalLink,
   FolderOpen,
   Loader2,
   Mail,
   Package,
   RefreshCw,
+  Smartphone,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import { CompanionEyes } from "./CompanionFace";
-import type { CalendarAgenda, TrayFileItem } from "../types";
+import type {
+  CalendarAgenda,
+  PhoneTransferSession,
+  TrayFileItem,
+} from "../types";
 
 export type TrayStage =
   | "empty"
@@ -22,6 +29,7 @@ export type TrayStage =
   | "ready"
   | "uploading"
   | "sent"
+  | "phone_qr"
   | "error";
 
 export type TrayErrorKind =
@@ -31,7 +39,8 @@ export type TrayErrorKind =
   | "file_missing"
   | "upload_failed"
   | "no_files"
-  | "read_error";
+  | "read_error"
+  | "phone_transfer";
 
 export interface TrayErrorState {
   kind: TrayErrorKind;
@@ -54,7 +63,15 @@ interface TraySlideProps {
   error: TrayErrorState | null;
   agenda: CalendarAgenda;
   look: { x: number; y: number };
+  phoneSession: PhoneTransferSession | null;
+  phoneStatus: "ready" | "connected" | "completed" | "expired" | "closed" | "error";
+  phoneStatusMessage: string;
+  phoneRemainingSecs: number;
   onMailInBrave: (files?: TrayFileItem[]) => void;
+  onSendToPhone: (files?: TrayFileItem[]) => void;
+  onTransferPickFile: () => void;
+  onSendClipboardToPhone: () => void;
+  onClosePhoneTransfer: () => void;
   onKeepStaged: () => void;
   onDismissStaged: () => void;
   onOpenDraftAgain: () => void;
@@ -430,6 +447,13 @@ function ReadyOrb({
   );
 }
 
+function formatCountdown(secs: number): string {
+  const s = Math.max(0, Math.floor(secs));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${r.toString().padStart(2, "0")}`;
+}
+
 export function TraySlide({
   stage,
   dragFileCount,
@@ -445,7 +469,15 @@ export function TraySlide({
   error,
   agenda,
   look,
+  phoneSession,
+  phoneStatus,
+  phoneStatusMessage,
+  phoneRemainingSecs,
   onMailInBrave,
+  onSendToPhone,
+  onTransferPickFile,
+  onSendClipboardToPhone,
+  onClosePhoneTransfer,
   onKeepStaged,
   onDismissStaged,
   onOpenDraftAgain,
@@ -557,7 +589,7 @@ export function TraySlide({
           >
             <ReadyOrb look={look} expression="wake" />
 
-            <div className="flex min-w-0 max-w-[340px] flex-1 flex-col">
+            <div className="flex min-w-0 max-w-[372px] flex-1 flex-col">
               <div
                 title={stagedFiles.map((f) => f.name).join(", ")}
                 className="truncate text-[17.5px] font-semibold leading-tight tracking-[-0.025em] text-white/96"
@@ -573,18 +605,32 @@ export function TraySlide({
                 )}
               </div>
 
-              <div className="mt-4 flex items-center gap-2">
+              <div className="mt-4 flex items-center gap-1.5">
                 <motion.button
                   type="button"
                   whileHover={{ scale: 1.025, y: -1 }}
                   whileTap={{ scale: 0.97 }}
                   transition={SPRING_BTN}
                   onClick={() => onMailInBrave(stagedFiles)}
+                  title={browserLabel ? `Mail in ${browserLabel}` : "Mail in Gmail"}
                   data-no-swipe="true"
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-white px-4 py-2 text-[12.5px] font-semibold tracking-[-0.015em] text-[#0c0d10] shadow-[0_6px_20px_rgba(0,0,0,0.28)] transition-colors hover:bg-white/92"
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-[12px] font-semibold tracking-[-0.015em] text-[#0c0d10] shadow-[0_6px_20px_rgba(0,0,0,0.28)] transition-colors hover:bg-white/92"
                 >
                   <Mail className="h-3.5 w-3.5 stroke-[2.2]" />
-                  {browserLabel ? `Mail in ${browserLabel}` : "Mail in Gmail"}
+                  Mail
+                </motion.button>
+
+                <motion.button
+                  type="button"
+                  whileHover={{ scale: 1.025, y: -1 }}
+                  whileTap={{ scale: 0.97 }}
+                  transition={SPRING_BTN}
+                  onClick={() => onSendToPhone(stagedFiles)}
+                  data-no-swipe="true"
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-white/[0.18] bg-white/[0.11] px-3 py-1.5 text-[12px] font-semibold tracking-[-0.01em] text-white/95 shadow-[0_4px_14px_rgba(0,0,0,0.18)] transition-colors hover:bg-white/[0.18] hover:text-white"
+                >
+                  <Smartphone className="h-3.5 w-3.5 stroke-[2.1]" />
+                  Send to Phone
                 </motion.button>
 
                 <motion.button
@@ -594,7 +640,7 @@ export function TraySlide({
                   transition={SPRING_BTN}
                   onClick={onKeepStaged}
                   data-no-swipe="true"
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/[0.16] bg-white/[0.09] px-3.5 py-2 text-[12.5px] font-medium tracking-[-0.01em] text-white/90 transition-colors hover:bg-white/[0.16] hover:text-white"
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-white/[0.12] bg-white/[0.06] px-3 py-1.5 text-[12px] font-medium tracking-[-0.01em] text-white/82 transition-colors hover:bg-white/[0.14] hover:text-white"
                 >
                   Keep
                 </motion.button>
@@ -608,9 +654,9 @@ export function TraySlide({
                   data-no-swipe="true"
                   aria-label="Dismiss"
                   title="Dismiss"
-                  className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white/46 transition-colors hover:bg-white/[0.10] hover:text-white/88"
+                  className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/46 transition-colors hover:bg-white/[0.10] hover:text-white/88"
                 >
-                  <X className="h-4 w-4" />
+                  <X className="h-3.5 w-3.5" />
                 </motion.button>
               </div>
             </div>
@@ -797,6 +843,145 @@ export function TraySlide({
           </motion.div>
         )}
 
+        {/* ================= INSTANT PHONE TRANSFER (LOCAL QR) ================= */}
+        {stage === "phone_qr" && phoneSession && (
+          <motion.div
+            key={`tray-phone-${phoneSession.sessionId}`}
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.26, ease: SMOOTH_EASE }}
+            className="flex h-full w-full items-center justify-center gap-6 px-5 pb-2"
+          >
+            {/* High-contrast solid white rounded QR pad or happy companion orb on completion */}
+            {phoneStatus === "completed" ? (
+              <ReadyOrb look={look} expression="happy" />
+            ) : (
+              <div
+                className="relative shrink-0 overflow-hidden rounded-xl bg-white p-2.5 shadow-[0_10px_28px_rgba(0,0,0,0.34)] ring-1 ring-black/10"
+                data-no-swipe="true"
+              >
+                <img
+                  src={`data:image/svg+xml;utf8,${encodeURIComponent(phoneSession.qrSvg)}`}
+                  alt="Scan to transfer to phone"
+                  draggable={false}
+                  className={`block h-[126px] w-[126px] select-none transition-opacity duration-300 ${
+                    phoneStatus === "expired" ? "opacity-25 grayscale" : "opacity-100"
+                  }`}
+                />
+                {phoneStatus === "expired" && (
+                  <div className="absolute inset-0 flex items-center justify-center bg-white/55">
+                    <span className="rounded-full bg-[#0c0d10] px-2.5 py-1 text-[10px] font-semibold text-white shadow">
+                      Expired
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex min-w-0 max-w-[292px] flex-1 flex-col">
+              <div className="flex items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 rounded-full border border-white/[0.12] bg-white/[0.08] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.04em] text-white/70">
+                  <Smartphone className="h-2.5 w-2.5" />
+                  Local Wi-Fi
+                </span>
+                {phoneSession.demo && (
+                  <span className="rounded-full bg-sky-400/20 px-1.5 py-0.5 text-[9.5px] font-semibold text-sky-200">
+                    Demo
+                  </span>
+                )}
+              </div>
+
+              <div
+                title={phoneSession.title}
+                className="mt-2 truncate text-[16.5px] font-semibold leading-tight tracking-[-0.02em] text-white/96"
+              >
+                {phoneStatus === "completed"
+                  ? "Sent to phone ✓"
+                  : phoneStatus === "expired"
+                    ? "Transfer expired"
+                    : phoneSession.title}
+              </div>
+
+              {phoneStatus === "completed" ? (
+                <div className="mt-2 inline-flex max-w-full items-center gap-1.5 self-start rounded-full border border-emerald-400/22 bg-emerald-400/[0.09] px-2.5 py-1 text-[11.5px] font-medium text-white/88">
+                  <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-400 text-[#04140d]">
+                    <Check className="h-2.5 w-2.5 stroke-[3.3]" />
+                  </span>
+                  <span className="truncate">
+                    {phoneStatusMessage || `${phoneSession.title} received`}
+                  </span>
+                </div>
+              ) : (
+                <>
+                  <div className="mt-1 flex items-center gap-1.5 text-[11.5px] font-medium text-white/58">
+                    {phoneStatus === "connected" ? (
+                      <>
+                        <Loader2 className="h-3 w-3 shrink-0 animate-spin text-emerald-300" />
+                        <span className="truncate text-emerald-200/90">
+                          {phoneStatusMessage || "Phone connected · sending…"}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="truncate">
+                        {phoneStatus === "expired"
+                          ? "Server shut down automatically"
+                          : phoneSession.subtitle}
+                      </span>
+                    )}
+                  </div>
+
+                  {phoneSession.previewText && phoneStatus !== "expired" && (
+                    <div className="mt-1.5 truncate rounded-lg border border-white/[0.08] bg-black/22 px-2 py-1 font-mono text-[10px] text-white/58">
+                      {phoneSession.previewText}
+                    </div>
+                  )}
+
+                  {phoneStatus !== "expired" && (
+                    <div className="mt-2.5">
+                      <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/[0.12]">
+                        <div
+                          className="h-full rounded-full bg-emerald-300/85 transition-[width] duration-700 ease-linear"
+                          style={{
+                            width: `${Math.max(
+                              0,
+                              Math.min(
+                                100,
+                                (phoneRemainingSecs / Math.max(1, phoneSession.expiresInSecs)) * 100,
+                              ),
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                      <div className="mt-1.5 text-[10.5px] font-medium text-white/48 tabular-nums">
+                        Same Wi-Fi required · Expires in {formatCountdown(phoneRemainingSecs)}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              <div className="mt-3.5 flex items-center gap-2">
+                <motion.button
+                  type="button"
+                  whileHover={{ scale: 1.025, y: -1 }}
+                  whileTap={{ scale: 0.97 }}
+                  transition={SPRING_BTN}
+                  onClick={onClosePhoneTransfer}
+                  data-no-swipe="true"
+                  className={`inline-flex cursor-pointer items-center rounded-full px-4 py-1.5 text-[12px] font-semibold transition-colors ${
+                    phoneStatus === "completed"
+                      ? "bg-white text-[#0c0d10] shadow-[0_4px_14px_rgba(0,0,0,0.24)] hover:bg-white/92"
+                      : "border border-white/[0.16] bg-white/[0.10] text-white/92 hover:bg-white/[0.18]"
+                  }`}
+                >
+                  {phoneStatus === "completed" ? "Done" : "Close"}
+                </motion.button>
+              </div>
+            </div>
+          </motion.div>
+        )}
+
         {/* ================= EMPTY / KEPT FILES SHELF ================= */}
         {stage === "empty" && (
           <motion.div
@@ -814,8 +999,8 @@ export function TraySlide({
               >
                 <div
                   style={{
-                    width: 56,
-                    height: 56,
+                    width: 52,
+                    height: 52,
                     backgroundColor: "#050507",
                     boxShadow:
                       "inset 0 1px 0 rgba(255,255,255,0.14), 0 0 0 1px rgba(255,255,255,0.14), 0 10px 22px rgba(0,0,0,0.34)",
@@ -828,11 +1013,38 @@ export function TraySlide({
                     lookY={look.y * 0.5}
                   />
                 </div>
-                <div className="mt-3 text-[14px] font-semibold tracking-[-0.015em] text-white/90">
+                <div className="mt-2.5 text-[14px] font-semibold tracking-[-0.015em] text-white/90">
                   Drop a file here
                 </div>
-                <div className="mt-0.5 text-[11.5px] font-medium text-white/50">
-                  Drag onto the pill to mail in Brave or keep for later
+                <div className="mt-0.5 text-[11px] font-medium text-white/50">
+                  Mail, keep, or beam straight to your phone over Wi-Fi
+                </div>
+
+                <div className="mt-3 flex items-center gap-2">
+                  <motion.button
+                    type="button"
+                    whileHover={{ scale: 1.03, y: -0.5 }}
+                    whileTap={{ scale: 0.96 }}
+                    transition={SPRING_BTN}
+                    onClick={onTransferPickFile}
+                    data-no-swipe="true"
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/[0.16] bg-white/[0.09] px-3 py-1.5 text-[11px] font-semibold text-white/90 transition-colors hover:bg-white/[0.16] hover:text-white"
+                  >
+                    <Upload className="h-3 w-3" />
+                    Transfer File
+                  </motion.button>
+                  <motion.button
+                    type="button"
+                    whileHover={{ scale: 1.03, y: -0.5 }}
+                    whileTap={{ scale: 0.96 }}
+                    transition={SPRING_BTN}
+                    onClick={onSendClipboardToPhone}
+                    data-no-swipe="true"
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/[0.14] bg-white/[0.07] px-3 py-1.5 text-[11px] font-medium text-white/82 transition-colors hover:bg-white/[0.14] hover:text-white"
+                  >
+                    <Clipboard className="h-3 w-3" />
+                    Send Clipboard
+                  </motion.button>
                 </div>
               </div>
             ) : (
@@ -847,6 +1059,26 @@ export function TraySlide({
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={onTransferPickFile}
+                      data-no-swipe="true"
+                      title="Pick file(s) to send to phone"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-white/[0.12] bg-white/[0.07] px-2 py-1 text-[10px] font-medium text-white/80 transition-colors hover:bg-white/[0.14] hover:text-white"
+                    >
+                      <Upload className="h-2.5 w-2.5" />
+                      Transfer
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onSendClipboardToPhone}
+                      data-no-swipe="true"
+                      title="Send clipboard text or link to phone"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-white/[0.12] bg-white/[0.07] px-2 py-1 text-[10px] font-medium text-white/80 transition-colors hover:bg-white/[0.14] hover:text-white"
+                    >
+                      <Clipboard className="h-2.5 w-2.5" />
+                      Clipboard
+                    </button>
                     {keptFiles.filter((f) => f.exists).length > 1 && (
                       <motion.button
                         type="button"
@@ -854,7 +1086,7 @@ export function TraySlide({
                         transition={SPRING_BTN}
                         onClick={() => onMailInBrave(keptFiles.filter((f) => f.exists))}
                         data-no-swipe="true"
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-white px-2.5 py-1 text-[10.5px] font-semibold text-[#0c0d10] transition-colors hover:bg-white/92"
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-white px-2.5 py-1 text-[10px] font-semibold text-[#0c0d10] transition-colors hover:bg-white/92"
                       >
                         <Mail className="h-2.5 w-2.5" />
                         Mail all
@@ -864,10 +1096,9 @@ export function TraySlide({
                       type="button"
                       onClick={onClearKeptFiles}
                       data-no-swipe="true"
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-1 text-[10.5px] font-medium text-white/50 transition-colors hover:bg-white/[0.08] hover:text-white/85"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full px-1.5 py-1 text-[10px] font-medium text-white/50 transition-colors hover:bg-white/[0.08] hover:text-white/85"
                     >
                       <Trash2 className="h-2.5 w-2.5" />
-                      Clear
                     </button>
                   </div>
                 </div>
@@ -903,6 +1134,16 @@ export function TraySlide({
                       <div className="flex shrink-0 items-center gap-1">
                         {file.exists && (
                           <>
+                            <button
+                              type="button"
+                              onClick={() => onSendToPhone([file])}
+                              data-no-swipe="true"
+                              title="Send to Phone (Local QR)"
+                              aria-label={`Send ${file.name} to phone`}
+                              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border border-white/[0.14] bg-white/[0.08] text-white/85 transition-colors hover:bg-white/[0.18] hover:text-white"
+                            >
+                              <Smartphone className="h-3 w-3" />
+                            </button>
                             <button
                               type="button"
                               onClick={() => onMailInBrave([file])}
@@ -945,7 +1186,7 @@ export function TraySlide({
                   style={{ borderTop: "1px dashed rgba(255,255,255,0.12)" }}
                   className="mt-2 pt-1.5 text-center text-[10.5px] font-medium text-white/42"
                 >
-                  Drop more files anytime to mail or keep
+                  Drop more files anytime to mail, keep, or send to phone
                 </div>
               </div>
             )}

@@ -15,6 +15,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 pub const IDLE_PILL_WIDTH: f64 = 118.0;
 pub const ACTIVE_PILL_WIDTH: f64 = 248.0;
 pub const MEDIA_PILL_WIDTH: f64 = 340.0;
+pub const REMINDER_PILL_WIDTH: f64 = 340.0;
 pub const PILL_HEIGHT: f64 = 40.0;
 pub const PILL_BACKDROP_STRIP_WIDTH: f64 = 420.0;
 pub const PILL_BACKDROP_STRIP_HEIGHT: f64 = 44.0;
@@ -51,6 +52,7 @@ pub const MODE_ACTIVE_PILL: u8 = 1;
 pub const MODE_EXPANDED: u8 = 2;
 pub const MODE_EXPANDED_CALENDAR: u8 = 3;
 pub const MODE_MEDIA_PILL: u8 = 4;
+pub const MODE_REMINDER_PILL: u8 = 5;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VolumePopoverRect {
@@ -1406,6 +1408,7 @@ mod win32 {
                 MODE_EXPANDED_CALENDAR => (CALENDAR_PANEL_WIDTH, CALENDAR_PANEL_HEIGHT, 6.0, 6.0, 6.0),
                 MODE_EXPANDED => (PANEL_WIDTH, PANEL_HEIGHT, 6.0, 6.0, 6.0),
                 MODE_MEDIA_PILL => (MEDIA_PILL_WIDTH, PILL_HEIGHT, collapsed_pad, collapsed_pad, collapsed_pad),
+                MODE_REMINDER_PILL => (REMINDER_PILL_WIDTH, PILL_HEIGHT, collapsed_pad, collapsed_pad, collapsed_pad),
                 MODE_ACTIVE_PILL => (ACTIVE_PILL_WIDTH, PILL_HEIGHT, collapsed_pad, collapsed_pad, collapsed_pad),
                 _ => (IDLE_PILL_WIDTH, PILL_HEIGHT, collapsed_pad, collapsed_pad, collapsed_pad),
             };
@@ -2256,6 +2259,7 @@ pub fn set_pill_mode(
         "expanded_calendar" => MODE_EXPANDED_CALENDAR,
         "expanded" => MODE_EXPANDED,
         "media_pill" => MODE_MEDIA_PILL,
+        "reminder_pill" => MODE_REMINDER_PILL,
         "active_pill" => MODE_ACTIVE_PILL,
         _ => MODE_IDLE,
     };
