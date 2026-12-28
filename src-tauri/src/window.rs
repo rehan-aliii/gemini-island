@@ -589,7 +589,16 @@ mod win32 {
 
     static HOOK_HWND: AtomicUsize = AtomicUsize::new(0);
     static HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
+    static SNIP_ACTIVE: AtomicBool = AtomicBool::new(false);
     static FG_TX: std::sync::OnceLock<mpsc::SyncSender<()>> = std::sync::OnceLock::new();
+
+    pub fn set_snip_active(active: bool) {
+        SNIP_ACTIVE.store(active, Ordering::SeqCst);
+    }
+
+    pub fn is_snip_active() -> bool {
+        SNIP_ACTIVE.load(Ordering::SeqCst)
+    }
 
     // Lock-free anchor parameters & expected target rect for zero-allocation drift guard
     // and WM_WINDOWPOSCHANGING enforcement.
@@ -774,7 +783,7 @@ mod win32 {
             return;
         }
 
-        if !HOOK_ACTIVE.load(Ordering::Relaxed) {
+        if !HOOK_ACTIVE.load(Ordering::Relaxed) || is_snip_active() {
             return;
         }
         let our_raw = HOOK_HWND.load(Ordering::Relaxed);
@@ -1948,6 +1957,10 @@ fn start_background_monitors(app: AppHandle) {
 
                 #[cfg(target_os = "windows")]
                 {
+                    if win32::is_snip_active() {
+                        win32::set_hook_active(false);
+                        continue;
+                    }
                     let is_onboarding = win32::is_onboarding_atomic();
                     let is_fs = if is_onboarding {
                         false
@@ -2032,6 +2045,60 @@ fn start_background_monitors(app: AppHandle) {
             }
         })
         .ok();
+}
+
+pub fn hide_pill_for_snip(app: &AppHandle) {
+    #[cfg(target_os = "windows")]
+    {
+        win32::set_snip_active(true);
+        win32::set_hook_active(false);
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+}
+
+pub fn restore_pill_after_snip(app: &AppHandle, expand_to_tray: bool) {
+    let Some(window) = app.get_webview_window("main") else {
+        #[cfg(target_os = "windows")]
+        win32::set_snip_active(false);
+        return;
+    };
+    let state = app.state::<WindowController>();
+    let user_hidden = state.user_hidden.load(Ordering::Relaxed);
+    let fs_hidden = state.fullscreen_hidden.load(Ordering::Relaxed);
+
+    if expand_to_tray {
+        state.user_hidden.store(false, Ordering::Relaxed);
+        state.expanded.store(true, Ordering::Relaxed);
+        state.pill_mode.store(MODE_EXPANDED, Ordering::Relaxed);
+    }
+
+    let offsets = state.config.lock().unwrap().offsets();
+    #[cfg(target_os = "windows")]
+    {
+        win32::set_snip_active(false);
+        if expand_to_tray || (!user_hidden && !fs_hidden) {
+            win32::show_as_tool_window(&window, offsets.clone(), expand_to_tray);
+            win32::set_hook_active(true);
+            let preset = PositionPreset::from_str(&offsets.position_preset);
+            let pop = *state.volume_popover.lock().unwrap();
+            let mode = state.pill_mode.load(Ordering::Relaxed);
+            let (in_active, _) = win32::hit_test_cursor(&window, mode, pop, false, preset);
+            win32::sync_click_through(&window, in_active || expand_to_tray);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (offsets, user_hidden, fs_hidden);
+        if expand_to_tray || (!user_hidden && !fs_hidden) {
+            let _ = window.show();
+            if expand_to_tray {
+                let _ = window.set_focus();
+            }
+        }
+    }
+    let _ = app.emit("island-refresh-backdrop", ());
 }
 
 pub fn toggle_pill_visibility(app: &AppHandle) {

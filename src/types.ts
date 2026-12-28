@@ -510,3 +510,39 @@ export interface TaskReminderPrefs {
   mutedTaskIds: string[];
   nextRemindAt: number | null;
 }
+
+export interface SnipResult {
+  ok: boolean;
+  cancelled: boolean;
+  path: string | null;
+  name: string | null;
+  width: number;
+  height: number;
+  sizeBytes: number;
+  copiedToClipboard: boolean;
+  error: string | null;
+}
+
+export interface FileToolsCapabilities {
+  ffmpegAvailable: boolean;
+}
+
+export interface ConvertResult {
+  ok: boolean;
+  outputFile: TrayFileItem | null;
+  inputBytes: number;
+  outputBytes: number;
+  savedBytes: number;
+  savedPercent: number;
+  summary: string;
+  error: string | null;
+}
+
+export interface TrayConvertBanner {
+  summary: string;
+  inputBytes: number;
+  outputBytes: number;
+  savedPercent: number;
+  outputPath: string;
+  savedToDesktop?: boolean;
+}

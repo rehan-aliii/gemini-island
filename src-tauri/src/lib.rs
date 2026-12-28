@@ -2,6 +2,7 @@ mod activity;
 mod audio;
 mod bluetooth;
 mod calendar;
+mod file_tools;
 mod gmail;
 mod launcher;
 mod lyrics;
@@ -10,6 +11,7 @@ mod phone_transfer;
 mod process;
 mod reminders;
 mod sand;
+mod snip;
 mod study;
 mod weather;
 mod window;
@@ -278,6 +280,12 @@ pub fn run() {
             reminders::snooze_task_reminders,
             reminders::pop_legacy_reminder_titles,
             reminders::clear_legacy_reminders_file,
+            // Native Win32 Snip-to-Tray screenshot (zero extra idle RAM)
+            snip::start_screen_snip,
+            // Offline Multi-Format File Converter & Compressor
+            file_tools::detect_file_tools_capabilities,
+            file_tools::convert_tray_files,
+            file_tools::save_file_to_desktop,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Gemini Island");

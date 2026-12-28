@@ -19,6 +19,7 @@ import {
   Check,
   ChevronRight,
   CloudSun,
+  Crop,
   Droplets,
   Home,
   Inbox,
@@ -92,6 +93,7 @@ import {
   type PillMode,
   type PositionPreset,
   type SlideId,
+  type TrayConvertBanner,
   type TrayFileItem,
   type TrayProgressPayload,
   type WeatherConfig,
@@ -348,6 +350,9 @@ export function Island() {
   const [lastSentBrowserLabel, setLastSentBrowserLabel] = useState<string | undefined>(undefined);
   const [lastSentNames, setLastSentNames] = useState<string[]>([]);
   const [trayError, setTrayError] = useState<TrayErrorState | null>(null);
+  const [ffmpegAvailable, setFfmpegAvailable] = useState(false);
+  const [convertBanner, setConvertBanner] = useState<TrayConvertBanner | null>(null);
+  const [snipBanner, setSnipBanner] = useState<string | null>(null);
 
   // Instant Phone Transfer (ephemeral local HTTP + offline SVG QR) state
   const [phoneSession, setPhoneSession] = useState<PhoneTransferSession | null>(null);
@@ -1009,6 +1014,9 @@ export function Island() {
           ipc.getMediaState().then(setMedia),
           ipc.getAudioState().then(setAudio),
           ipc.loadTrayFiles().then(setKeptFiles),
+          ipc.detectFileToolsCapabilities().then((caps) => {
+            setFfmpegAvailable(Boolean(caps?.ffmpegAvailable));
+          }),
           ipc.getWindowOffsets().then(setOffsets),
           ipc.getDisplayInfo().then(setDisplayInfo),
           ipc.getPreferences().then((p) => {
@@ -1218,6 +1226,199 @@ export function Island() {
       });
   }, [activatePhoneSession]);
 
+  const handleSnip = useCallback(() => {
+    if (!isTauriEnv()) return;
+    stopTrayTimers();
+    stopPhoneTransferQuiet();
+    setMenuOpen(false);
+    setEditingPosition(false);
+    // Keep pill from collapsing while native Win32 capture overlay owns focus.
+    suppressBlurUntilRef.current = Date.now() + 60_000;
+
+    void ipc
+      .startScreenSnip()
+      .then((res) => {
+        suppressBlurUntilRef.current = Date.now() + 1200;
+        if (res.cancelled) {
+          return;
+        }
+        if (!res.ok || !res.path || !res.name) {
+          setTrayError({
+            kind: "snip_failed",
+            headline: "Couldn't capture screen",
+            detail: res.error ?? "Try dragging a region again.",
+          });
+          setActiveSlide("tray");
+          setTrayStage("error");
+          setExpanded(true);
+          return;
+        }
+
+        const item: TrayFileItem = {
+          id: `snip-${Date.now()}`,
+          path: res.path,
+          name: res.name,
+          sizeBytes: res.sizeBytes,
+          mimeType: "image/png",
+          exists: true,
+          addedAt: Math.floor(Date.now() / 1000),
+        };
+        setConvertBanner(null);
+        setSnipBanner(
+          res.copiedToClipboard
+            ? `Copied to clipboard · ${res.width} × ${res.height}`
+            : `Saved · ${res.width} × ${res.height}`,
+        );
+        setTrayError(null);
+        setStagedFiles([item]);
+        setDragFileCount(1);
+        setActiveSlide("tray");
+        setTrayStage("gulping");
+        setExpanded(true);
+        triggerBounce();
+
+        trayRunIdRef.current += 1;
+        const runId = trayRunIdRef.current;
+        trayStageTimerRef.current = window.setTimeout(() => {
+          if (trayRunIdRef.current !== runId) return;
+          setTrayStage("ready");
+          triggerBounce();
+          triggerReaction("happy");
+        }, 420);
+      })
+      .catch((err) => {
+        suppressBlurUntilRef.current = Date.now() + 800;
+        setTrayError({
+          kind: "snip_failed",
+          headline: "Couldn't capture screen",
+          detail: typeof err === "string" ? err : "Capture failed.",
+        });
+        setActiveSlide("tray");
+        setTrayStage("error");
+        setExpanded(true);
+      });
+  }, [stopTrayTimers, stopPhoneTransferQuiet, triggerBounce, triggerReaction]);
+
+  const handleConvertFiles = useCallback(
+    (files: TrayFileItem[], action: string, progressLabel: string) => {
+      if (files.length === 0 || !isTauriEnv()) return;
+
+      stopTrayTimers();
+      trayRunIdRef.current += 1;
+      const runId = trayRunIdRef.current;
+
+      setTrayError(null);
+      setSnipBanner(null);
+      setConvertBanner(null);
+      setTrayProgressPopped(false);
+      setTrayProgressPct(6);
+      setTrayProgressLabel(progressLabel);
+      trayBackendPctRef.current = 12;
+      setTrayStage("processing");
+
+      const convPromise = ipc
+        .convertTrayFiles(
+          files.map((f) => f.path),
+          action,
+        )
+        .catch((err) => ({
+          ok: false,
+          outputFile: null,
+          inputBytes: files.reduce((s, f) => s + f.sizeBytes, 0),
+          outputBytes: 0,
+          savedBytes: 0,
+          savedPercent: 0,
+          summary: "",
+          error: typeof err === "string" ? err : "Conversion failed.",
+        }));
+
+      let resolved: Awaited<ReturnType<typeof ipc.convertTrayFiles>> | null = null;
+      void convPromise.then((res) => {
+        resolved = res;
+        if (res.ok) trayBackendPctRef.current = 100;
+      });
+
+      const startAt = performance.now();
+      let displayPct = 6;
+
+      const tick = (now: number) => {
+        if (trayRunIdRef.current !== runId) return;
+        const elapsed = now - startAt;
+        const target = resolved?.ok
+          ? 100
+          : Math.min(94, Math.max(displayPct, trayBackendPctRef.current));
+        displayPct += (target - displayPct) * (resolved?.ok ? 0.25 : 0.14);
+        if (Math.abs(target - displayPct) < 0.4) displayPct = target;
+        setTrayProgressPct(Math.min(100, displayPct));
+
+        if (resolved !== null) {
+          if (!resolved.ok || !resolved.outputFile) {
+            setTrayError({
+              kind: "convert_failed",
+              headline: "Couldn't convert file",
+              detail: resolved.error ?? "Unsupported or corrupted input.",
+            });
+            setTrayStage("error");
+            return;
+          }
+
+          if (displayPct >= 99.0 && elapsed >= 450) {
+            const outFile = resolved.outputFile;
+            const summary = resolved.summary;
+            const inB = resolved.inputBytes;
+            const outB = resolved.outputBytes;
+            const pct = resolved.savedPercent;
+
+            setTrayProgressPct(100);
+            setTrayProgressPopped(true);
+            setStagedFiles([outFile]);
+            setConvertBanner({
+              summary,
+              inputBytes: inB,
+              outputBytes: outB,
+              savedPercent: pct,
+              outputPath: outFile.path,
+              savedToDesktop: false,
+            });
+            trayStageTimerRef.current = window.setTimeout(() => {
+              if (trayRunIdRef.current !== runId) return;
+              setTrayProgressPopped(false);
+              setTrayStage("ready");
+              triggerBounce();
+              triggerReaction("happy");
+            }, 440);
+            return;
+          }
+        }
+
+        trayRafRef.current = requestAnimationFrame(tick);
+      };
+
+      trayRafRef.current = requestAnimationFrame(tick);
+    },
+    [stopTrayTimers, triggerBounce, triggerReaction],
+  );
+
+  const handleSaveToDesktop = useCallback((path: string) => {
+    if (!isTauriEnv()) return;
+    void ipc
+      .saveFileToDesktop(path)
+      .then(() => {
+        setConvertBanner((prev) =>
+          prev && prev.outputPath === path ? { ...prev, savedToDesktop: true } : prev,
+        );
+        triggerBounce();
+      })
+      .catch((err) => {
+        setTrayError({
+          kind: "convert_failed",
+          headline: "Couldn't save to Desktop",
+          detail: typeof err === "string" ? err : "Check folder permissions.",
+        });
+        setTrayStage("error");
+      });
+  }, [triggerBounce]);
+
   const handleClosePhoneTransfer = useCallback(() => {
     stopPhoneTransferQuiet();
     setTrayStage(stagedFilesRef.current.length > 0 ? "ready" : "empty");
@@ -1286,6 +1487,8 @@ export function Island() {
 
       setDragFileCount(paths.length);
       setTrayError(null);
+      setConvertBanner(null);
+      setSnipBanner(null);
       setTrayProgressPopped(false);
       setTrayProgressPct(0);
       setTrayProgressLabel(label);
@@ -1491,6 +1694,8 @@ export function Island() {
       return;
     }
     setTrayError(null);
+    setConvertBanner(null);
+    setSnipBanner(null);
     setStagedFiles([]);
     setTrayStage("empty");
     triggerBounce();
@@ -1506,6 +1711,8 @@ export function Island() {
     stopPhoneTransferQuiet();
     trayRunIdRef.current += 1;
     setTrayError(null);
+    setConvertBanner(null);
+    setSnipBanner(null);
     setTrayProgressPopped(false);
     setStagedFiles([]);
     setTrayStage("empty");
@@ -3181,8 +3388,23 @@ export function Island() {
                       })}
                     </div>
 
-                    {/* Far-right compact `...` quick-actions menu button */}
-                    <div className="relative shrink-0">
+                    {/* Far-right subtle Snip icon (Home) + compact `...` quick-actions menu button */}
+                    <div className="relative flex shrink-0 items-center gap-0.5">
+                      {!editingPosition && activeSlide === "home" && (
+                        <motion.button
+                          type="button"
+                          whileHover={{ scale: 1.06 }}
+                          whileTap={{ scale: 0.94 }}
+                          transition={SPRING_HOVER}
+                          onClick={handleSnip}
+                          aria-label="Snip screenshot to Tray"
+                          title="Snip screenshot to Tray + clipboard"
+                          data-no-swipe="true"
+                          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-white/58 transition-colors hover:bg-white/[0.10] hover:text-white"
+                        >
+                          <Crop className="h-[14px] w-[14px] stroke-[2]" />
+                        </motion.button>
+                      )}
                       <motion.button
                         type="button"
                         whileHover={{ scale: 1.025 }}
@@ -3463,6 +3685,12 @@ export function Island() {
                               phoneStatus={phoneStatus}
                               phoneStatusMessage={phoneStatusMessage}
                               phoneRemainingSecs={phoneRemainingSecs}
+                              ffmpegAvailable={ffmpegAvailable}
+                              convertBanner={convertBanner}
+                              snipBanner={snipBanner}
+                              onSnip={handleSnip}
+                              onConvertFiles={handleConvertFiles}
+                              onSaveToDesktop={handleSaveToDesktop}
                               onMailInBrave={handleMailInBrave}
                               onSendToPhone={handleSendToPhone}
                               onTransferPickFile={handleTransferPickFile}

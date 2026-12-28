@@ -6,7 +6,9 @@ import type {
   AppPreferences,
   AudioSnapshot,
   CalendarAgenda,
+  ConvertResult,
   DisplayInfo,
+  FileToolsCapabilities,
   FocusSandData,
   GmailDraftResult,
   IslandTheme,
@@ -18,6 +20,7 @@ import type {
   PillMode,
   PositionPreset,
   PreferredBrowser,
+  SnipResult,
   StudyData,
   TaskReminderPrefs,
   TrayFileItem,
@@ -396,3 +399,20 @@ export const popLegacyReminderTitles = (): Promise<string[]> =>
 
 export const clearLegacyRemindersFile = (): Promise<void> =>
   invoke("clear_legacy_reminders_file");
+
+// Native Win32 Snip-to-Tray screenshot (zero extra idle RAM)
+export const startScreenSnip = (): Promise<SnipResult> =>
+  invoke("start_screen_snip");
+
+// Offline Multi-Format File Converter & Compressor
+export const detectFileToolsCapabilities = (): Promise<FileToolsCapabilities> =>
+  invoke("detect_file_tools_capabilities");
+
+export const convertTrayFiles = (
+  paths: string[],
+  action: string,
+): Promise<ConvertResult> =>
+  invoke("convert_tray_files", { paths, action });
+
+export const saveFileToDesktop = (path: string): Promise<string> =>
+  invoke("save_file_to_desktop", { path });
