@@ -13,6 +13,8 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 // Logical geometry shared with the React layout (keep in sync with src/types.ts).
 pub const IDLE_PILL_WIDTH: f64 = 118.0;
+pub const WIDGET_PILL_WIDTH: f64 = 152.0;
+pub const WIDGET_EVENT_PILL_WIDTH: f64 = 196.0;
 pub const ACTIVE_PILL_WIDTH: f64 = 248.0;
 pub const MEDIA_PILL_WIDTH: f64 = 340.0;
 pub const REMINDER_PILL_WIDTH: f64 = 340.0;
@@ -53,6 +55,8 @@ pub const MODE_EXPANDED: u8 = 2;
 pub const MODE_EXPANDED_CALENDAR: u8 = 3;
 pub const MODE_MEDIA_PILL: u8 = 4;
 pub const MODE_REMINDER_PILL: u8 = 5;
+pub const MODE_WIDGET_PILL: u8 = 6;
+pub const MODE_WIDGET_EVENT_PILL: u8 = 7;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VolumePopoverRect {
@@ -123,6 +127,26 @@ fn default_glass_opacity() -> u32 {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_collapsed_widget() -> String {
+    "none".to_string()
+}
+
+pub fn normalize_collapsed_widget(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "weather" | "live_weather" | "live-weather" => "weather".to_string(),
+        "next_event" | "next-event" | "event" | "calendar" => "next_event".to_string(),
+        "battery" | "battery_pct" | "battery-percent" => "battery".to_string(),
+        "clock" | "mini_clock" | "mini-clock" => "clock".to_string(),
+        _ => "none".to_string(),
+    }
+}
+
+static FULLSCREEN_AUTO_HIDE_ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub fn sync_fullscreen_auto_hide_atomic(enabled: bool) {
+    FULLSCREEN_AUTO_HIDE_ENABLED.store(enabled, Ordering::Relaxed);
 }
 
 pub fn normalize_glass_preset(raw: &str) -> String {
@@ -362,6 +386,12 @@ pub struct AppPreferences {
     pub adaptive_album_glow: bool,
     #[serde(default = "default_true")]
     pub idle_sleep_enabled: bool,
+    #[serde(alias = "collapsed_widget", default = "default_collapsed_widget")]
+    pub collapsed_widget: String,
+    #[serde(alias = "fullscreen_auto_hide", default = "default_true")]
+    pub fullscreen_auto_hide: bool,
+    #[serde(default)]
+    pub hotkeys: crate::hotkeys::HotkeysConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -407,6 +437,12 @@ pub struct AppConfig {
     pub adaptive_album_glow: bool,
     #[serde(default = "default_true")]
     pub idle_sleep_enabled: bool,
+    #[serde(alias = "collapsed_widget", default = "default_collapsed_widget")]
+    pub collapsed_widget: String,
+    #[serde(alias = "fullscreen_auto_hide", default = "default_true")]
+    pub fullscreen_auto_hide: bool,
+    #[serde(default)]
+    pub hotkeys: crate::hotkeys::HotkeysConfig,
 }
 
 impl Default for AppConfig {
@@ -432,6 +468,9 @@ impl Default for AppConfig {
             cursor_sheen_enabled: true,
             adaptive_album_glow: true,
             idle_sleep_enabled: true,
+            collapsed_widget: default_collapsed_widget(),
+            fullscreen_auto_hide: true,
+            hotkeys: crate::hotkeys::HotkeysConfig::default(),
         }
     }
 }
@@ -462,6 +501,9 @@ impl AppConfig {
             cursor_sheen_enabled: self.cursor_sheen_enabled,
             adaptive_album_glow: self.adaptive_album_glow,
             idle_sleep_enabled: self.idle_sleep_enabled,
+            collapsed_widget: self.collapsed_widget.clone(),
+            fullscreen_auto_hide: self.fullscreen_auto_hide,
+            hotkeys: self.hotkeys.clone(),
         }
     }
 }
@@ -485,6 +527,7 @@ impl Default for WindowController {
     fn default() -> Self {
         let cfg = load_config();
         sync_workspace_tool_atomic(&cfg.workspace_tool);
+        sync_fullscreen_auto_hide_atomic(cfg.fullscreen_auto_hide);
         let start_onboarding = crate::is_onboarding_flag()
             || (!crate::is_demo_mode() && !cfg.onboarding_completed);
         Self {
@@ -596,6 +639,9 @@ fn load_config() -> AppConfig {
                 cursor_sheen_enabled: cfg.cursor_sheen_enabled,
                 adaptive_album_glow: cfg.adaptive_album_glow,
                 idle_sleep_enabled: cfg.idle_sleep_enabled,
+                collapsed_widget: normalize_collapsed_widget(&cfg.collapsed_widget),
+                fullscreen_auto_hide: cfg.fullscreen_auto_hide,
+                hotkeys: cfg.hotkeys.normalized(),
             })
         });
 
@@ -641,7 +687,8 @@ mod win32 {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
     use windows_sys::Win32::UI::Shell::{
         DefSubclassProc, RemoveWindowSubclass, SHQueryUserNotificationState, SetWindowSubclass,
-        QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, QUERY_USER_NOTIFICATION_STATE,
+        QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+        QUERY_USER_NOTIFICATION_STATE,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
@@ -1553,6 +1600,8 @@ mod win32 {
                 MODE_MEDIA_PILL => (MEDIA_PILL_WIDTH, PILL_HEIGHT, collapsed_pad, collapsed_pad, collapsed_pad),
                 MODE_REMINDER_PILL => (REMINDER_PILL_WIDTH, PILL_HEIGHT, collapsed_pad, collapsed_pad, collapsed_pad),
                 MODE_ACTIVE_PILL => (ACTIVE_PILL_WIDTH, PILL_HEIGHT, collapsed_pad, collapsed_pad, collapsed_pad),
+                MODE_WIDGET_EVENT_PILL => (WIDGET_EVENT_PILL_WIDTH, PILL_HEIGHT, collapsed_pad, collapsed_pad, collapsed_pad),
+                MODE_WIDGET_PILL => (WIDGET_PILL_WIDTH, PILL_HEIGHT, collapsed_pad, collapsed_pad, collapsed_pad),
                 _ => (IDLE_PILL_WIDTH, PILL_HEIGHT, collapsed_pad, collapsed_pad, collapsed_pad),
             };
 
@@ -1868,13 +1917,6 @@ mod win32 {
 
     pub fn is_foreground_fullscreen(our_hwnd_raw: usize) -> bool {
         unsafe {
-            let mut state: QUERY_USER_NOTIFICATION_STATE = 0;
-            if SHQueryUserNotificationState(&mut state) == 0
-                && (state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE)
-            {
-                return true;
-            }
-
             let fg = GetForegroundWindow();
             if fg.is_null() || fg as usize == our_hwnd_raw {
                 return false;
@@ -1896,11 +1938,13 @@ mod win32 {
                 return false;
             }
 
-            let Some((primary_hmon, primary_rect)) = primary_monitor_rect(Some(our_hwnd_raw as HWND)) else {
+            // Multi-monitor friendly: only hide when the fullscreen app sits on the
+            // exact same monitor the pill is anchored to.
+            let Some((pill_hmon, pill_rect)) = primary_monitor_rect(Some(our_hwnd_raw as HWND)) else {
                 return false;
             };
             let fg_hmon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
-            if fg_hmon as isize != primary_hmon {
+            if fg_hmon as isize != pill_hmon {
                 return false;
             }
 
@@ -1909,22 +1953,34 @@ mod win32 {
                 return false;
             }
 
-            let covers_monitor = fg_rect.left <= primary_rect.left + 1
-                && fg_rect.top <= primary_rect.top + 1
-                && fg_rect.right >= primary_rect.right - 1
-                && fg_rect.bottom >= primary_rect.bottom - 1;
+            let covers_monitor = fg_rect.left <= pill_rect.left + 1
+                && fg_rect.top <= pill_rect.top + 1
+                && fg_rect.right >= pill_rect.right - 1
+                && fg_rect.bottom >= pill_rect.bottom - 1;
+
+            let mut state: QUERY_USER_NOTIFICATION_STATE = 0;
+            if SHQueryUserNotificationState(&mut state) == 0 {
+                if state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE {
+                    return true;
+                }
+                if state == QUNS_BUSY && covers_monitor {
+                    return true;
+                }
+            }
 
             if !covers_monitor {
                 return false;
             }
 
+            // Ignore standard maximized windows that only cover the work area or carry
+            // caption+thickframe resize borders around rcMonitor.
             let style = GetWindowLongW(fg, GWL_STYLE) as u32;
             let has_caption_frame = (style & WS_CAPTION) == WS_CAPTION && (style & WS_THICKFRAME) != 0;
             if has_caption_frame {
-                let oversized = fg_rect.left < primary_rect.left
-                    && fg_rect.top < primary_rect.top
-                    && fg_rect.right > primary_rect.right
-                    && fg_rect.bottom > primary_rect.bottom;
+                let oversized = fg_rect.left < pill_rect.left
+                    && fg_rect.top < pill_rect.top
+                    && fg_rect.right > pill_rect.right
+                    && fg_rect.bottom > pill_rect.bottom;
                 return oversized;
             }
 
@@ -2083,7 +2139,7 @@ fn start_background_monitors(app: AppHandle) {
             let mut ready_ticks: u64 = 0;
             let mut system_is_idle = false;
             loop {
-                thread::sleep(Duration::from_millis(500));
+                thread::sleep(Duration::from_millis(400));
 
                 let is_ready = fs_ready.load(Ordering::Relaxed);
                 let is_user_hidden = fs_user_hidden.load(Ordering::Relaxed);
@@ -2097,15 +2153,15 @@ fn start_background_monitors(app: AppHandle) {
                 ready_ticks = ready_ticks.saturating_add(1);
 
                 // Lightweight idle sleep/wake check via Win32 GetLastInputInfo:
-                // every 10s (20 ticks) while awake, every 1s (2 ticks) while asleep for instant wake.
+                // every ~10s (25 ticks) while awake, every ~1.2s (3 ticks) while asleep for instant wake.
                 #[cfg(target_os = "windows")]
                 {
                     let should_check_idle = if system_is_idle {
-                        ready_ticks % 2 == 0
+                        ready_ticks % 3 == 0
                     } else {
-                        ready_ticks % 20 == 0
+                        ready_ticks % 25 == 0
                     };
-                    if should_check_idle {
+                    if should_check_idle && !fs_hidden.load(Ordering::Relaxed) {
                         let idle_secs = win32::read_system_idle_secs();
                         let next_idle = idle_secs >= 600;
                         if next_idle != system_is_idle {
@@ -2124,10 +2180,15 @@ fn start_background_monitors(app: AppHandle) {
                         continue;
                     }
                     let is_onboarding = win32::is_onboarding_atomic();
-                    let is_fs = if is_onboarding {
+                    let auto_hide_enabled = FULLSCREEN_AUTO_HIDE_ENABLED.load(Ordering::Relaxed);
+                    // Poll native Win32 fullscreen state every 800ms (2 ticks) for near-zero CPU,
+                    // or immediately clear if the user turned auto-hide off.
+                    let is_fs = if is_onboarding || !auto_hide_enabled {
                         false
-                    } else {
+                    } else if ready_ticks == 1 || ready_ticks % 2 == 0 {
                         win32::is_foreground_fullscreen(hwnd_raw.load(Ordering::Relaxed))
+                    } else {
+                        fs_hidden.load(Ordering::Relaxed)
                     };
                     let was_fs = fs_hidden.swap(is_fs, Ordering::Relaxed);
 
@@ -2136,45 +2197,55 @@ fn start_background_monitors(app: AppHandle) {
 
                     if let Some(window) = fs_app.get_webview_window("main") {
                         if is_fs != was_fs {
+                            crate::hotkeys::set_fullscreen_suspended(is_fs);
                             if is_fs {
                                 fs_expanded.store(false, Ordering::Relaxed);
                                 fs_pill_mode.store(MODE_IDLE, Ordering::Relaxed);
-                                let _ = fs_app.emit("island-force-collapse", ());
-                                let _ = window.hide();
-                            } else if !is_user_hidden {
-                                let offsets = fs_app
-                                    .state::<WindowController>()
-                                    .config
-                                    .lock()
-                                    .unwrap()
-                                    .offsets();
-                                win32::show_as_tool_window(&window, offsets.clone(), false);
-                                let pop = *fs_app
-                                    .state::<WindowController>()
-                                    .volume_popover
-                                    .lock()
-                                    .unwrap();
-                                let preset = PositionPreset::from_str(&offsets.position_preset);
-                                let (in_active, _) = win32::hit_test_cursor(
+                                apply_memory_usage_level(
                                     &window,
-                                    fs_pill_mode.load(Ordering::Relaxed),
-                                    pop,
-                                    false,
-                                    preset,
+                                    &fs_app.state::<WindowController>(),
+                                    true,
                                 );
-                                win32::sync_click_through(&window, in_active);
-                                let _ = fs_app.emit("island-refresh-backdrop", ());
+                                let _ = fs_app.emit("island-force-collapse", ());
+                                let _ = fs_app.emit("island-fullscreen-changed", true);
+                                let _ = window.hide();
+                            } else {
+                                let _ = fs_app.emit("island-fullscreen-changed", false);
+                                if !is_user_hidden {
+                                    let offsets = fs_app
+                                        .state::<WindowController>()
+                                        .config
+                                        .lock()
+                                        .unwrap()
+                                        .offsets();
+                                    win32::show_as_tool_window(&window, offsets.clone(), false);
+                                    let pop = *fs_app
+                                        .state::<WindowController>()
+                                        .volume_popover
+                                        .lock()
+                                        .unwrap();
+                                    let preset = PositionPreset::from_str(&offsets.position_preset);
+                                    let (in_active, _) = win32::hit_test_cursor(
+                                        &window,
+                                        fs_pill_mode.load(Ordering::Relaxed),
+                                        pop,
+                                        false,
+                                        preset,
+                                    );
+                                    win32::sync_click_through(&window, in_active);
+                                    let _ = fs_app.emit("island-refresh-backdrop", ());
+                                }
                             }
                         } else if should_be_visible {
                             win32::ensure_tool_window_style(&window);
 
-                            // Cold-startup staged re-anchor checks at ~1s, ~3s, and ~6s so the pill
+                            // Cold-startup staged re-anchor checks at ~0.8s, ~2.8s, and ~6s so the pill
                             // locks cleanly even if Explorer/DPI initializes after launch.
                             let is_cold_start_check =
-                                ready_ticks == 2 || ready_ticks == 6 || ready_ticks == 12;
+                                ready_ticks == 2 || ready_ticks == 7 || ready_ticks == 15;
                             let pending_event_check = win32::dec_pending_reanchor_tick();
-                            // Lightweight zero-allocation drift guard every 1.5s when visible.
-                            let periodic_drift_check = ready_ticks % 3 == 0;
+                            // Lightweight zero-allocation drift guard every ~1.6s when visible.
+                            let periodic_drift_check = ready_ticks % 4 == 0;
 
                             if is_cold_start_check || pending_event_check || periodic_drift_check {
                                 if let Some(hwnd) = win32::window_hwnd(&window) {
@@ -2207,6 +2278,39 @@ fn start_background_monitors(app: AppHandle) {
             }
         })
         .ok();
+}
+
+pub fn is_snip_active_public() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        return win32::is_snip_active();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+pub fn ensure_visible_for_hotkey(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let state = app.state::<WindowController>();
+    let was_user_hidden = state.user_hidden.swap(false, Ordering::Relaxed);
+    if was_user_hidden && !state.fullscreen_hidden.load(Ordering::Relaxed) {
+        let offsets = state.config.lock().unwrap().offsets();
+        #[cfg(target_os = "windows")]
+        {
+            win32::show_as_tool_window(&window, offsets, false);
+            win32::set_hook_active(true);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = offsets;
+            let _ = window.show();
+        }
+        let _ = app.emit("island-refresh-backdrop", ());
+    }
 }
 
 pub fn hide_pill_for_snip(app: &AppHandle) {
@@ -2356,7 +2460,13 @@ pub fn set_memory_usage_low(
 }
 
 #[tauri::command]
-pub fn capture_backdrop(window: WebviewWindow) -> Option<String> {
+pub fn capture_backdrop(
+    window: WebviewWindow,
+    state: State<'_, WindowController>,
+) -> Option<String> {
+    if state.fullscreen_hidden.load(Ordering::Relaxed) {
+        return None;
+    }
     #[cfg(target_os = "windows")]
     {
         return win32::capture_window_backdrop(&window);
@@ -2373,6 +2483,9 @@ pub fn capture_pill_backdrop(
     window: WebviewWindow,
     state: State<'_, WindowController>,
 ) -> Option<String> {
+    if state.fullscreen_hidden.load(Ordering::Relaxed) {
+        return None;
+    }
     #[cfg(target_os = "windows")]
     {
         let preset = PositionPreset::from_str(&state.config.lock().unwrap().position_preset);
@@ -2490,6 +2603,8 @@ pub fn set_pill_mode(
         "media_pill" => MODE_MEDIA_PILL,
         "reminder_pill" => MODE_REMINDER_PILL,
         "active_pill" => MODE_ACTIVE_PILL,
+        "widget_event_pill" => MODE_WIDGET_EVENT_PILL,
+        "widget_pill" => MODE_WIDGET_PILL,
         _ => MODE_IDLE,
     };
     let is_expanded = code == MODE_EXPANDED || code == MODE_EXPANDED_CALENDAR;
@@ -2632,59 +2747,81 @@ pub fn set_preferences(
     cursor_sheen_enabled: Option<bool>,
     adaptive_album_glow: Option<bool>,
     idle_sleep_enabled: Option<bool>,
+    collapsed_widget: Option<String>,
+    fullscreen_auto_hide: Option<bool>,
+    hotkeys: Option<crate::hotkeys::HotkeysConfig>,
     state: State<'_, WindowController>,
 ) -> AppPreferences {
-    let mut cfg = state.config.lock().unwrap();
-    if let Some(browser) = preferred_browser {
-        cfg.preferred_browser = normalize_browser_pref(&browser);
-    }
-    if let Some(tool) = workspace_tool {
-        cfg.workspace_tool = normalize_workspace_tool(&tool);
-        cfg.show_antigravity_tab = cfg.workspace_tool != "hidden";
-    } else if let Some(show_ag) = show_antigravity_tab {
-        cfg.show_antigravity_tab = show_ag;
-        if !show_ag {
-            cfg.workspace_tool = "hidden".to_string();
-        } else if cfg.workspace_tool == "hidden" {
-            cfg.workspace_tool = "antigravity".to_string();
+    let mut hotkeys_dirty = false;
+    let prefs = {
+        let mut cfg = state.config.lock().unwrap();
+        if let Some(browser) = preferred_browser {
+            cfg.preferred_browser = normalize_browser_pref(&browser);
         }
+        if let Some(tool) = workspace_tool {
+            cfg.workspace_tool = normalize_workspace_tool(&tool);
+            cfg.show_antigravity_tab = cfg.workspace_tool != "hidden";
+        } else if let Some(show_ag) = show_antigravity_tab {
+            cfg.show_antigravity_tab = show_ag;
+            if !show_ag {
+                cfg.workspace_tool = "hidden".to_string();
+            } else if cfg.workspace_tool == "hidden" {
+                cfg.workspace_tool = "antigravity".to_string();
+            }
+        }
+        if let Some(ai) = ai_provider {
+            cfg.ai_provider = normalize_ai_provider(&ai);
+        }
+        if let Some(name) = custom_ai_name {
+            cfg.custom_ai_name = name.trim().to_string();
+        }
+        if let Some(url) = custom_ai_url {
+            cfg.custom_ai_url = url.trim().to_string();
+        }
+        if let Some(name) = custom_tool_name {
+            cfg.custom_tool_name = name.trim().to_string();
+        }
+        if let Some(target) = custom_tool_target {
+            cfg.custom_tool_target = target.trim().to_string();
+        }
+        if let Some(preset) = glass_preset {
+            cfg.glass_preset = normalize_glass_preset(&preset);
+        }
+        if let Some(blur) = blur_strength {
+            cfg.blur_strength = blur.clamp(0, 32);
+        }
+        if let Some(opacity) = glass_opacity {
+            cfg.glass_opacity = opacity.clamp(10, 90);
+        }
+        if let Some(sheen) = cursor_sheen_enabled {
+            cfg.cursor_sheen_enabled = sheen;
+        }
+        if let Some(glow) = adaptive_album_glow {
+            cfg.adaptive_album_glow = glow;
+        }
+        if let Some(sleep) = idle_sleep_enabled {
+            cfg.idle_sleep_enabled = sleep;
+        }
+        if let Some(widget) = collapsed_widget {
+            cfg.collapsed_widget = normalize_collapsed_widget(&widget);
+        }
+        if let Some(auto_hide) = fullscreen_auto_hide {
+            cfg.fullscreen_auto_hide = auto_hide;
+            sync_fullscreen_auto_hide_atomic(auto_hide);
+            hotkeys_dirty = true;
+        }
+        if let Some(hk) = hotkeys {
+            cfg.hotkeys = hk.normalized();
+            hotkeys_dirty = true;
+        }
+        sync_workspace_tool_atomic(&cfg.workspace_tool);
+        save_config(&cfg);
+        cfg.preferences()
+    };
+    if hotkeys_dirty {
+        crate::hotkeys::sync_hotkeys();
     }
-    if let Some(ai) = ai_provider {
-        cfg.ai_provider = normalize_ai_provider(&ai);
-    }
-    if let Some(name) = custom_ai_name {
-        cfg.custom_ai_name = name.trim().to_string();
-    }
-    if let Some(url) = custom_ai_url {
-        cfg.custom_ai_url = url.trim().to_string();
-    }
-    if let Some(name) = custom_tool_name {
-        cfg.custom_tool_name = name.trim().to_string();
-    }
-    if let Some(target) = custom_tool_target {
-        cfg.custom_tool_target = target.trim().to_string();
-    }
-    if let Some(preset) = glass_preset {
-        cfg.glass_preset = normalize_glass_preset(&preset);
-    }
-    if let Some(blur) = blur_strength {
-        cfg.blur_strength = blur.clamp(0, 32);
-    }
-    if let Some(opacity) = glass_opacity {
-        cfg.glass_opacity = opacity.clamp(10, 90);
-    }
-    if let Some(sheen) = cursor_sheen_enabled {
-        cfg.cursor_sheen_enabled = sheen;
-    }
-    if let Some(glow) = adaptive_album_glow {
-        cfg.adaptive_album_glow = glow;
-    }
-    if let Some(sleep) = idle_sleep_enabled {
-        cfg.idle_sleep_enabled = sleep;
-    }
-    sync_workspace_tool_atomic(&cfg.workspace_tool);
-    save_config(&cfg);
-    cfg.preferences()
+    prefs
 }
 
 #[tauri::command]

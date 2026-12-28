@@ -4,6 +4,7 @@ mod bluetooth;
 mod calendar;
 mod file_tools;
 mod gmail;
+mod hotkeys;
 mod launcher;
 mod lyrics;
 mod media;
@@ -64,6 +65,7 @@ fn get_demo_view() -> Option<String> {
 
 #[tauri::command]
 fn quit_app(app: AppHandle) {
+    hotkeys::shutdown_hotkeys();
     phone_transfer::shutdown_active_server(&app);
     if !is_demo_mode() {
         audio::reset_eq_apo_boost_on_exit();
@@ -107,9 +109,11 @@ pub fn run() {
         .manage(weather::WeatherState::default())
         .manage(phone_transfer::PhoneTransferState::default())
         .manage(reminders::RemindersState::default())
+        .manage(hotkeys::HotkeyManagerState::default())
         .setup(|app| {
             window::init_window(app.handle());
             if !is_demo_mode() {
+                hotkeys::start_hotkey_listener(app.handle());
                 media::start_media_monitor(app.handle());
                 audio::start_audio_monitor(app.handle());
                 process::start_process_monitor(app.handle());
@@ -147,6 +151,7 @@ pub fn run() {
                     "theme" => window::toggle_theme_from_tray(app_handle),
                     "offset" => window::open_position_editor(app_handle),
                     "quit" => {
+                        hotkeys::shutdown_hotkeys();
                         phone_transfer::shutdown_active_server(app_handle);
                         audio::reset_eq_apo_boost_on_exit();
                         app_handle.exit(0);
@@ -288,12 +293,16 @@ pub fn run() {
             file_tools::detect_file_tools_capabilities,
             file_tools::convert_tray_files,
             file_tools::save_file_to_desktop,
+            // Toggleable native Win32 Global Hotkeys
+            hotkeys::get_hotkeys_status,
+            hotkeys::set_hotkeys_capturing,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Gemini Island");
 
     app.run(|app_handle, event| {
         if let RunEvent::Exit | RunEvent::ExitRequested { .. } = event {
+            hotkeys::shutdown_hotkeys();
             phone_transfer::shutdown_active_server(app_handle);
             if !is_demo_mode() {
                 audio::reset_eq_apo_boost_on_exit();

@@ -5,6 +5,7 @@ import {
   Check,
   CloudSun,
   ExternalLink,
+  Keyboard,
   Minus,
   Move,
   Palette,
@@ -18,8 +19,13 @@ import {
 } from "lucide-react";
 import { AI_PROVIDER_OPTIONS } from "./AiProviderIcon";
 import { WORKSPACE_TOOL_OPTIONS } from "./WorkspaceToolMeta";
+import {
+  COLLAPSED_WIDGET_OPTIONS,
+  CollapsedMicroWidget,
+} from "./CollapsedMicroWidget";
 import * as ipc from "../lib/ipc";
 import {
+  DEFAULT_HOTKEYS_CONFIG,
   DEFAULT_VISUAL_PREFS,
   GLASS_PRESETS,
   ISLAND_GEOMETRY,
@@ -29,10 +35,15 @@ import {
   type CalendarAgenda,
   type DisplayInfo,
   type GlassPreset,
+  type HotkeyActionId,
+  type HotkeysConfig,
+  type HotkeysStatus,
   type IslandTheme,
   type PositionPreset,
+  type PowerStatus,
   type PreferredBrowser,
   type WeatherConfig,
+  type WeatherData,
   type WeatherUnit,
   type WindowOffsets,
 } from "../types";
@@ -46,7 +57,10 @@ interface PositionEditorProps {
   theme: IslandTheme;
   audio: AudioSnapshot;
   agenda: CalendarAgenda;
+  weather: WeatherData | null;
   weatherConfig: WeatherConfig | null;
+  powerStatus: PowerStatus;
+  hotkeysStatus: HotkeysStatus | null;
   demoMode?: boolean;
   onChangeOffsets: (
     marginLeft: number,
@@ -188,6 +202,68 @@ function MiniToggle({
   );
 }
 
+const HOTKEY_ROWS: Array<{
+  id: HotkeyActionId;
+  field: "togglePill" | "snipTray" | "sendPhone" | "toggleLockin";
+  label: string;
+}> = [
+  { id: "toggle_pill", field: "togglePill", label: "Toggle / Expand Pill" },
+  { id: "snip_tray", field: "snipTray", label: "Snip-to-Tray Screenshot" },
+  { id: "send_phone", field: "sendPhone", label: "Send Clipboard to Phone" },
+  { id: "toggle_lockin", field: "toggleLockin", label: "Start / Pause Lock-In" },
+];
+
+function formatKeyEventToShortcut(e: globalThis.KeyboardEvent): string | null {
+  const key = e.key;
+  if (
+    key === "Control" ||
+    key === "Alt" ||
+    key === "Shift" ||
+    key === "Meta"
+  ) {
+    return null;
+  }
+  const hasMod = e.ctrlKey || e.altKey || e.shiftKey || e.metaKey;
+  if (!hasMod) return null;
+
+  let keyLabel: string | null = null;
+  if (key === " ") keyLabel = "Space";
+  else if (key.length === 1 && /[a-zA-Z0-9]/.test(key)) keyLabel = key.toUpperCase();
+  else if (/^F([1-9]|1[0-2])$/i.test(key)) keyLabel = key.toUpperCase();
+  else if (key === "ArrowUp") keyLabel = "Up";
+  else if (key === "ArrowDown") keyLabel = "Down";
+  else if (key === "ArrowLeft") keyLabel = "Left";
+  else if (key === "ArrowRight") keyLabel = "Right";
+  else if (
+    key === "Tab" ||
+    key === "Enter" ||
+    key === "Backspace" ||
+    key === "Insert" ||
+    key === "Delete" ||
+    key === "Home" ||
+    key === "End" ||
+    key === "PageUp" ||
+    key === "PageDown"
+  ) {
+    keyLabel = key;
+  } else if (["-", "=", "[", "]", "\\", ";", "'", ",", ".", "/", "`"].includes(key)) {
+    keyLabel = key;
+  }
+  if (!keyLabel) return null;
+
+  const parts: string[] = [];
+  if (e.ctrlKey) parts.push("Ctrl");
+  if (e.altKey) parts.push("Alt");
+  if (e.shiftKey) parts.push("Shift");
+  if (e.metaKey) parts.push("Win");
+  parts.push(keyLabel);
+  return parts.join("+");
+}
+
+function formatShortcutDisplay(shortcut: string): string {
+  return shortcut.replace(/\+/g, " + ");
+}
+
 export function PositionEditor({
   offsets,
   displayInfo,
@@ -195,7 +271,10 @@ export function PositionEditor({
   theme,
   audio,
   agenda,
+  weather,
   weatherConfig,
+  powerStatus,
+  hotkeysStatus,
   demoMode = false,
   onChangeOffsets,
   onChangePreferences,
@@ -211,6 +290,61 @@ export function PositionEditor({
   const [tab, setTab] = useState<SettingsTab>("general");
   const [autostart, setAutostart] = useState(false);
   const [autostartBusy, setAutostartBusy] = useState(false);
+  const [capturingAction, setCapturingAction] = useState<HotkeyActionId | null>(null);
+  const [previewNow, setPreviewNow] = useState(() => Date.now());
+
+  const hotkeys: HotkeysConfig = preferences.hotkeys ?? DEFAULT_HOTKEYS_CONFIG;
+
+  useEffect(() => {
+    if (tab !== "visuals") return;
+    setPreviewNow(Date.now());
+  }, [tab, preferences.collapsedWidget]);
+
+  useEffect(() => {
+    if (!isTauriEnv() || demoMode) return;
+    void ipc.setHotkeysCapturing(capturingAction !== null).catch(() => {});
+  }, [capturingAction, demoMode]);
+
+  useEffect(() => {
+    return () => {
+      if (isTauriEnv() && !demoMode) {
+        void ipc.setHotkeysCapturing(false).catch(() => {});
+      }
+    };
+  }, [demoMode]);
+
+  useEffect(() => {
+    if (!capturingAction) return;
+    const row = HOTKEY_ROWS.find((r) => r.id === capturingAction);
+    if (!row) return;
+
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      if (e.key === "Escape") {
+        setCapturingAction(null);
+        return;
+      }
+      const nextShortcut = formatKeyEventToShortcut(e);
+      if (!nextShortcut) return;
+      const cur = preferences.hotkeys ?? DEFAULT_HOTKEYS_CONFIG;
+      onChangePreferences({
+        hotkeys: {
+          ...cur,
+          [row.field]: {
+            ...cur[row.field],
+            shortcut: nextShortcut,
+            enabled: true,
+          },
+        },
+      });
+      setCapturingAction(null);
+    };
+
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [capturingAction, preferences.hotkeys, onChangePreferences]);
 
   useEffect(() => {
     if (!isTauriEnv() || demoMode) return;
@@ -266,7 +400,8 @@ export function PositionEditor({
     preferences.glassOpacity !== DEFAULT_VISUAL_PREFS.glassOpacity ||
     preferences.cursorSheenEnabled !== DEFAULT_VISUAL_PREFS.cursorSheenEnabled ||
     preferences.adaptiveAlbumGlow !== DEFAULT_VISUAL_PREFS.adaptiveAlbumGlow ||
-    preferences.idleSleepEnabled !== DEFAULT_VISUAL_PREFS.idleSleepEnabled;
+    preferences.idleSleepEnabled !== DEFAULT_VISUAL_PREFS.idleSleepEnabled ||
+    preferences.collapsedWidget !== DEFAULT_VISUAL_PREFS.collapsedWidget;
 
   const handleSelectGlassPreset = (presetId: GlassPreset) => {
     const spec = GLASS_PRESETS[presetId];
@@ -285,6 +420,7 @@ export function PositionEditor({
       cursorSheenEnabled: DEFAULT_VISUAL_PREFS.cursorSheenEnabled,
       adaptiveAlbumGlow: DEFAULT_VISUAL_PREFS.adaptiveAlbumGlow,
       idleSleepEnabled: DEFAULT_VISUAL_PREFS.idleSleepEnabled,
+      collapsedWidget: DEFAULT_VISUAL_PREFS.collapsedWidget,
     });
   };
 
@@ -481,9 +617,9 @@ export function PositionEditor({
                 </div>
               </div>
 
-              {/* Right Column: Startup, Browser, Weather & Replay Tour */}
+              {/* Right Column: Startup, Fullscreen Auto-Hide, Browser, Weather & Replay Tour */}
               <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between rounded-2xl bg-black/22 px-2.5 py-2 ring-1 ring-white/10">
+                <div className="flex items-center justify-between rounded-2xl bg-black/22 px-2.5 py-1.5 ring-1 ring-white/10">
                   <div className="flex flex-col">
                     <span className="text-[10px] font-semibold text-white/85">
                       Start with Windows
@@ -500,7 +636,25 @@ export function PositionEditor({
                   />
                 </div>
 
-                <label className="flex items-center justify-between gap-2 rounded-2xl bg-black/22 px-2.5 py-2 ring-1 ring-white/10">
+                <div className="flex items-center justify-between gap-2 rounded-2xl bg-black/22 px-2.5 py-1.5 ring-1 ring-white/10">
+                  <div className="flex min-w-0 flex-col">
+                    <span className="text-[10px] font-semibold leading-tight text-white/85">
+                      Auto-hide in fullscreen games &amp; videos
+                    </span>
+                    <span className="text-[8.5px] text-white/44">
+                      Pauses backdrop capture for ~0% overhead
+                    </span>
+                  </div>
+                  <MiniToggle
+                    checked={preferences.fullscreenAutoHide}
+                    label="Auto-hide in fullscreen games and videos"
+                    onChange={(next) =>
+                      onChangePreferences({ fullscreenAutoHide: next })
+                    }
+                  />
+                </div>
+
+                <label className="flex items-center justify-between gap-2 rounded-2xl bg-black/22 px-2.5 py-1.5 ring-1 ring-white/10">
                   <span className="text-[10px] font-semibold text-white/85">
                     Browser (AI &amp; Gmail)
                   </span>
@@ -553,12 +707,114 @@ export function PositionEditor({
                     type="button"
                     whileTap={{ scale: 0.975 }}
                     onClick={onReplayOnboarding}
-                    className="mt-auto flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-2xl bg-white/[0.07] py-1.5 text-[10px] font-medium text-white/80 ring-1 ring-white/[0.09] transition-colors hover:bg-white/[0.13] hover:text-white"
+                    className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-2xl bg-white/[0.07] py-1.5 text-[10px] font-medium text-white/80 ring-1 ring-white/[0.09] transition-colors hover:bg-white/[0.13] hover:text-white"
                   >
                     <Sparkles className="h-3 w-3 text-white/65" />
                     Replay Welcome Tour
                   </motion.button>
                 )}
+              </div>
+
+              {/* Full-width Keyboard Shortcuts Card */}
+              <div className="col-span-2 mb-1 flex flex-col gap-1.5 rounded-2xl bg-black/22 px-3 py-2 ring-1 ring-white/10">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Keyboard className="h-3.5 w-3.5 text-white/70" />
+                    <div className="flex flex-col">
+                      <span className="text-[10.5px] font-semibold text-white/90">
+                        Keyboard Shortcuts
+                      </span>
+                      <span className="text-[8.5px] text-white/44">
+                        Enable Global Hotkeys · Auto-paused in fullscreen
+                      </span>
+                    </div>
+                  </div>
+                  <MiniToggle
+                    checked={hotkeys.enabled}
+                    label="Enable Global Hotkeys"
+                    onChange={(next) => {
+                      if (!next) setCapturingAction(null);
+                      onChangePreferences({
+                        hotkeys: {
+                          ...hotkeys,
+                          enabled: next,
+                        },
+                      });
+                    }}
+                  />
+                </div>
+
+                <div
+                  className={`flex flex-col gap-1 transition-opacity ${
+                    hotkeys.enabled ? "opacity-100" : "opacity-55"
+                  }`}
+                >
+                  {HOTKEY_ROWS.map((row) => {
+                    const actionCfg = hotkeys[row.field];
+                    const status = hotkeysStatus?.actions?.[row.id];
+                    const isCapturing = capturingAction === row.id;
+                    const hasConflict = Boolean(
+                      hotkeys.enabled &&
+                        actionCfg.enabled &&
+                        !isCapturing &&
+                        status?.conflict,
+                    );
+                    return (
+                      <div
+                        key={row.id}
+                        className="flex items-center justify-between gap-2 rounded-xl bg-white/[0.045] px-2.5 py-1 ring-1 ring-white/[0.06]"
+                      >
+                        <div className="flex min-w-0 flex-col">
+                          <span className="truncate text-[9.5px] font-medium text-white/88">
+                            {row.label}
+                          </span>
+                          {hasConflict && (
+                            <span className="text-[8px] font-medium text-amber-200/85">
+                              {status?.error ?? "In use — click to change"}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCapturingAction((cur) =>
+                                cur === row.id ? null : row.id,
+                              )
+                            }
+                            title="Click to rebind shortcut (Esc cancels)"
+                            className={`cursor-pointer rounded-md px-2 py-0.5 font-mono text-[9px] font-medium transition-colors ${
+                              isCapturing
+                                ? "bg-sky-400/25 text-sky-100 ring-1 ring-sky-300/60"
+                                : hasConflict
+                                  ? "bg-amber-400/18 text-amber-100 ring-1 ring-amber-300/45 hover:bg-amber-400/25"
+                                  : "bg-white/[0.10] text-white/86 ring-1 ring-white/[0.12] hover:bg-white/[0.18]"
+                            }`}
+                          >
+                            {isCapturing
+                              ? "Press keys..."
+                              : formatShortcutDisplay(actionCfg.shortcut)}
+                          </button>
+                          <MiniToggle
+                            checked={actionCfg.enabled}
+                            label={`Enable ${row.label} hotkey`}
+                            onChange={(next) =>
+                              onChangePreferences({
+                                hotkeys: {
+                                  ...hotkeys,
+                                  [row.field]: {
+                                    ...actionCfg,
+                                    enabled: next,
+                                  },
+                                },
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             </motion.div>
           )}
@@ -859,8 +1115,69 @@ export function PositionEditor({
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -4 }}
               transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-              className="grid h-full grid-cols-[1.08fr_0.92fr] gap-2"
+              data-scrollable="true"
+              className="island-scroll flex h-full flex-col gap-2 overflow-y-auto pr-0.5"
             >
+              {/* Top: Full-width Collapsed Pill Widget selector with instant live preview */}
+              <div className="flex shrink-0 flex-col gap-1.5 rounded-2xl bg-black/22 px-3 py-2 ring-1 ring-white/10">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-col">
+                    <span className="text-[10px] font-semibold text-white/88">
+                      Collapsed Pill Widget
+                    </span>
+                    <span className="text-[8.5px] text-white/44">
+                      Shown neatly beside eyes when idle
+                    </span>
+                  </div>
+                  {/* Tiny live pill preview */}
+                  <div
+                    aria-hidden="true"
+                    className="flex h-[24px] items-center gap-1.5 rounded-full border border-white/22 bg-white/[0.08] px-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
+                  >
+                    <span className="flex items-center gap-[3px]">
+                      <span className="h-[8px] w-[3.5px] rounded-full bg-white/92" />
+                      <span className="h-[8px] w-[3.5px] rounded-full bg-white/92" />
+                    </span>
+                    {preferences.collapsedWidget !== "none" && (
+                      <CollapsedMicroWidget
+                        mode={preferences.collapsedWidget}
+                        weather={weather}
+                        weatherConfig={weatherConfig}
+                        agenda={agenda}
+                        powerStatus={powerStatus}
+                        nowMs={previewNow}
+                        preview
+                      />
+                    )}
+                  </div>
+                </div>
+                <div className="grid grid-cols-5 gap-1">
+                  {COLLAPSED_WIDGET_OPTIONS.map((opt) => {
+                    const active = preferences.collapsedWidget === opt.id;
+                    return (
+                      <motion.button
+                        key={opt.id}
+                        type="button"
+                        whileTap={{ scale: 0.96 }}
+                        transition={SPRING_FLUID}
+                        onClick={() =>
+                          onChangePreferences({ collapsedWidget: opt.id })
+                        }
+                        title={opt.label}
+                        className={`cursor-pointer truncate rounded-lg px-1.5 py-[4px] text-[9px] font-medium transition-colors ${
+                          active
+                            ? "bg-white font-semibold text-[#0c0d12]"
+                            : "bg-white/[0.07] text-white/74 hover:bg-white/[0.14] hover:text-white"
+                        }`}
+                      >
+                        {opt.shortLabel}
+                      </motion.button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid shrink-0 grid-cols-[1.08fr_0.92fr] gap-2 pb-1">
               {/* Left: Glass Presets + Fine-tune Blur / Opacity Sliders */}
               <div className="flex flex-col justify-between rounded-2xl bg-black/22 px-3 py-2 ring-1 ring-white/10">
                 <div className="flex items-center justify-between">
@@ -1037,6 +1354,7 @@ export function PositionEditor({
                 <div className="rounded-xl bg-white/[0.045] px-2.5 py-1 text-[8.5px] text-white/42">
                   Active: {activePresetSpec.label} · Saved locally to config.json
                 </div>
+              </div>
               </div>
             </motion.div>
           )}

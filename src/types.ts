@@ -1,5 +1,7 @@
 export const ISLAND_GEOMETRY = {
   idlePillWidth: 118,
+  widgetPillWidth: 152,
+  widgetEventPillWidth: 196,
   activePillWidth: 248,
   mediaPillWidth: 340,
   reminderPillWidth: 340,
@@ -23,11 +25,61 @@ export const ISLAND_GEOMETRY = {
 
 export type PillMode =
   | "idle"
+  | "widget_pill"
+  | "widget_event_pill"
   | "active_pill"
   | "media_pill"
   | "reminder_pill"
   | "expanded"
   | "expanded_calendar";
+
+export type CollapsedWidgetMode =
+  | "none"
+  | "weather"
+  | "next_event"
+  | "battery"
+  | "clock";
+
+export type HotkeyActionId =
+  | "toggle_pill"
+  | "snip_tray"
+  | "send_phone"
+  | "toggle_lockin";
+
+export interface HotkeyActionConfig {
+  enabled: boolean;
+  shortcut: string;
+}
+
+export interface HotkeysConfig {
+  enabled: boolean;
+  disableInFullscreen: boolean;
+  togglePill: HotkeyActionConfig;
+  snipTray: HotkeyActionConfig;
+  sendPhone: HotkeyActionConfig;
+  toggleLockin: HotkeyActionConfig;
+}
+
+export interface HotkeyActionStatus {
+  registered: boolean;
+  conflict: boolean;
+  error: string | null;
+}
+
+export interface HotkeysStatus {
+  suspendedFullscreen: boolean;
+  capturing: boolean;
+  actions: Partial<Record<HotkeyActionId, HotkeyActionStatus>>;
+}
+
+export const DEFAULT_HOTKEYS_CONFIG: HotkeysConfig = {
+  enabled: false,
+  disableInFullscreen: true,
+  togglePill: { enabled: true, shortcut: "Alt+Space" },
+  snipTray: { enabled: true, shortcut: "Alt+Shift+S" },
+  sendPhone: { enabled: true, shortcut: "Alt+Shift+P" },
+  toggleLockin: { enabled: true, shortcut: "Alt+Shift+L" },
+};
 
 export type ActivityMode = "idle" | "media" | "gemini";
 
@@ -345,6 +397,9 @@ export interface AppPreferences {
   cursorSheenEnabled: boolean;
   adaptiveAlbumGlow: boolean;
   idleSleepEnabled: boolean;
+  collapsedWidget: CollapsedWidgetMode;
+  fullscreenAutoHide: boolean;
+  hotkeys: HotkeysConfig;
 }
 
 export const DEFAULT_VISUAL_PREFS = {
@@ -354,6 +409,7 @@ export const DEFAULT_VISUAL_PREFS = {
   cursorSheenEnabled: true,
   adaptiveAlbumGlow: true,
   idleSleepEnabled: true,
+  collapsedWidget: "none" as CollapsedWidgetMode,
 } as const;
 
 export interface LaunchResult {

@@ -6,12 +6,15 @@ import type {
   AppPreferences,
   AudioSnapshot,
   CalendarAgenda,
+  CollapsedWidgetMode,
   ConvertResult,
   DisplayInfo,
   FileToolsCapabilities,
   FocusSandData,
   GlassPreset,
   GmailDraftResult,
+  HotkeysConfig,
+  HotkeysStatus,
   IslandTheme,
   LaunchResult,
   LockInClassItem,
@@ -109,6 +112,9 @@ export const setPreferences = (patch: {
   cursorSheenEnabled?: boolean;
   adaptiveAlbumGlow?: boolean;
   idleSleepEnabled?: boolean;
+  collapsedWidget?: CollapsedWidgetMode;
+  fullscreenAutoHide?: boolean;
+  hotkeys?: HotkeysConfig;
 }): Promise<AppPreferences> =>
   invoke("set_preferences", {
     preferredBrowser: patch.preferredBrowser ?? null,
@@ -125,7 +131,16 @@ export const setPreferences = (patch: {
     cursorSheenEnabled: patch.cursorSheenEnabled ?? null,
     adaptiveAlbumGlow: patch.adaptiveAlbumGlow ?? null,
     idleSleepEnabled: patch.idleSleepEnabled ?? null,
+    collapsedWidget: patch.collapsedWidget ?? null,
+    fullscreenAutoHide: patch.fullscreenAutoHide ?? null,
+    hotkeys: patch.hotkeys ?? null,
   });
+
+export const getHotkeysStatus = (): Promise<HotkeysStatus> =>
+  invoke("get_hotkeys_status");
+
+export const setHotkeysCapturing = (capturing: boolean): Promise<void> =>
+  invoke("set_hotkeys_capturing", { capturing });
 
 export const getPowerStatus = (): Promise<PowerStatus> =>
   invoke("get_power_status");

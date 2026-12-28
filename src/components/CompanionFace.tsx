@@ -61,6 +61,7 @@ interface CompanionEyesProps {
   wakeKey?: number; // increments when waking from sleep -> alert double-blink
   expressionOverride?: EyeExpression; // explicit morph target (e.g. eager / contented / happy in Tray)
   disableBlink?: boolean; // pause ambient blinking during tight gulp/progress beats
+  paused?: boolean; // pause all ambient timers when hidden (e.g. fullscreen auto-hide)
   reaction?: CompanionReaction | null;
 }
 
@@ -251,6 +252,7 @@ export function CompanionEyes({
   wakeKey = 0,
   expressionOverride,
   disableBlink = false,
+  paused = false,
   reaction = null,
 }: CompanionEyesProps) {
   const [blinking, setBlinking] = useState(false);
@@ -312,8 +314,9 @@ export function CompanionEyes({
     };
   }, [wakeKey, disableBlink]);
 
-  // Organic randomized blinking (paused during sleep, braced, muted, happy, or disableBlink).
+  // Organic randomized blinking (paused during sleep, braced, muted, happy, paused, or disableBlink).
   const suppressAmbientBlink =
+    paused ||
     disableBlink ||
     expression === "sleep" ||
     expression === "happy" ||
@@ -376,7 +379,7 @@ export function CompanionEyes({
 
   // Calm, smooth side-to-side reading/scanning gaze when thinking (Antigravity running).
   useEffect(() => {
-    if (!thinking || dragActive || volumeBoostActive || volumeMutedActive) {
+    if (paused || !thinking || dragActive || volumeBoostActive || volumeMutedActive) {
       setScanX(0);
       return;
     }
@@ -387,11 +390,12 @@ export function CompanionEyes({
       setScanX(dir * (0.38 + Math.random() * 0.2));
     }, 1650);
     return () => window.clearInterval(id);
-  }, [thinking, dragActive, volumeBoostActive, volumeMutedActive]);
+  }, [paused, thinking, dragActive, volumeBoostActive, volumeMutedActive]);
 
   // Slow, relaxed ambient gaze drift in idle / active / hero modes.
   useEffect(() => {
     if (
+      paused ||
       variant === "face" ||
       variant === "monitor" ||
       variant === "mini" ||
@@ -437,7 +441,7 @@ export function CompanionEyes({
       window.clearTimeout(glanceTimer);
       window.clearTimeout(resetTimer);
     };
-  }, [variant, focused, thinking, dragActive, expression, expressionOverride]);
+  }, [paused, variant, focused, thinking, dragActive, expression, expressionOverride]);
 
   // Smooth happy arch or soft wink reactions.
   const lastReactionIdRef = useRef(0);

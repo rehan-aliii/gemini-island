@@ -47,6 +47,10 @@ import {
   type EyeExpression,
   type SleepPhase,
 } from "./CompanionFace";
+import {
+  CollapsedMicroWidget,
+  resolveCollapsedWidgetAvailability,
+} from "./CollapsedMicroWidget";
 import { extractAlbumAccent, type AlbumAccent } from "../lib/albumAccent";
 import { AudioVisualizer } from "./AudioVisualizer";
 import { HomeSlide } from "./HomeSlide";
@@ -82,6 +86,7 @@ import { WEATHER_REFRESH_MS } from "../lib/weather";
 import { useFocusMode } from "../lib/useFocusMode";
 import { useTaskReminders } from "../lib/useReminders";
 import {
+  DEFAULT_HOTKEYS_CONFIG,
   DEFAULT_VISUAL_PREFS,
   GLASS_PRESETS,
   ISLAND_GEOMETRY,
@@ -94,6 +99,8 @@ import {
   type AudioSnapshot,
   type CalendarAgenda,
   type DisplayInfo,
+  type HotkeyActionId,
+  type HotkeysStatus,
   type IslandTheme,
   type MediaTrack,
   type PhoneTransferSession,
@@ -341,7 +348,14 @@ export function Island() {
     customToolName: "",
     customToolTarget: "",
     ...DEFAULT_VISUAL_PREFS,
+    fullscreenAutoHide: true,
+    hotkeys: DEFAULT_HOTKEYS_CONFIG,
   });
+  const [hotkeysStatus, setHotkeysStatus] = useState<HotkeysStatus | null>(null);
+  const [fullscreenHidden, setFullscreenHidden] = useState(false);
+  const fullscreenHiddenRef = useRef(false);
+  fullscreenHiddenRef.current = fullscreenHidden;
+  const [widgetNowMs, setWidgetNowMs] = useState(() => Date.now());
   const [albumAccent, setAlbumAccent] = useState<AlbumAccent | null>(null);
   const [powerStatus, setPowerStatus] = useState<PowerStatus>({
     onAc: true,
@@ -517,7 +531,7 @@ export function Island() {
   );
 
   const refreshPillBackdrop = useCallback((force = false) => {
-    if (!isTauriEnv() || themeRef.current !== "glass") return;
+    if (!isTauriEnv() || themeRef.current !== "glass" || fullscreenHiddenRef.current) return;
     const now = Date.now();
     if (!force && now - lastPillCaptureAtRef.current < 180) return;
     lastPillCaptureAtRef.current = now;
@@ -531,7 +545,7 @@ export function Island() {
   }, []);
 
   const refreshBackdrop = useCallback((force = false) => {
-    if (!isTauriEnv() || themeRef.current !== "glass") return;
+    if (!isTauriEnv() || themeRef.current !== "glass" || fullscreenHiddenRef.current) return;
     const now = Date.now();
     if (!force && now - lastCaptureAtRef.current < 180) return;
     lastCaptureAtRef.current = now;
@@ -659,6 +673,7 @@ export function Island() {
         void refreshWeather();
       });
     const id = window.setInterval(() => {
+      if (fullscreenHiddenRef.current) return;
       void refreshWeather();
     }, WEATHER_REFRESH_MS);
     return () => window.clearInterval(id);
@@ -736,6 +751,40 @@ export function Island() {
     !isReminderPeek &&
     showActiveCapsule &&
     displayedActivity.mode !== "gemini";
+
+  // Refresh collapsed micro-widget clock / countdown / battery strictly when visible & selected.
+  useEffect(() => {
+    if (fullscreenHidden || expanded || showActiveCapsule) return;
+    const mode = preferences.collapsedWidget;
+    if (mode === "clock" || mode === "next_event") {
+      setWidgetNowMs(Date.now());
+      const id = window.setInterval(() => {
+        setWidgetNowMs(Date.now());
+      }, 30_000);
+      return () => window.clearInterval(id);
+    }
+    if (mode === "battery" && isTauriEnv() && !demoMode) {
+      void ipc.getPowerStatus().then(setPowerStatus).catch(() => {});
+      const id = window.setInterval(() => {
+        void ipc.getPowerStatus().then(setPowerStatus).catch(() => {});
+      }, 60_000);
+      return () => window.clearInterval(id);
+    }
+    return undefined;
+  }, [fullscreenHidden, expanded, showActiveCapsule, preferences.collapsedWidget, demoMode]);
+
+  const effectiveCollapsedWidget =
+    !expanded && !showActiveCapsule
+      ? resolveCollapsedWidgetAvailability(
+          preferences.collapsedWidget,
+          weather,
+          agenda,
+          powerStatus,
+          widgetNowMs,
+        )
+      : "none";
+  const showMicroWidget = effectiveCollapsedWidget !== "none";
+
   const currentPillMode: PillMode = expanded
     ? isCalendarExpanded
       ? "expanded_calendar"
@@ -746,7 +795,11 @@ export function Island() {
         ? "media_pill"
         : showActiveCapsule
           ? "active_pill"
-          : "idle";
+          : effectiveCollapsedWidget === "next_event"
+            ? "widget_event_pill"
+            : showMicroWidget
+              ? "widget_pill"
+              : "idle";
 
   useEffect(() => {
     if (!isTauriEnv()) return;
@@ -1099,8 +1152,21 @@ export function Island() {
                 typeof p.idleSleepEnabled === "boolean"
                   ? p.idleSleepEnabled
                   : DEFAULT_VISUAL_PREFS.idleSleepEnabled,
+              collapsedWidget:
+                p.collapsedWidget === "weather" ||
+                p.collapsedWidget === "next_event" ||
+                p.collapsedWidget === "battery" ||
+                p.collapsedWidget === "clock"
+                  ? p.collapsedWidget
+                  : "none",
+              fullscreenAutoHide:
+                typeof p.fullscreenAutoHide === "boolean"
+                  ? p.fullscreenAutoHide
+                  : true,
+              hotkeys: p.hotkeys ?? DEFAULT_HOTKEYS_CONFIG,
             });
           }),
+          ipc.getHotkeysStatus().then(setHotkeysStatus),
           ipc.getPowerStatus().then(setPowerStatus),
           ipc.getTheme().then((t) => {
             const next: IslandTheme = t === "obsidian" ? "obsidian" : "glass";
@@ -1534,10 +1600,22 @@ export function Island() {
             ? "media_pill"
             : pillActiveVisible || focus.lockedIn
               ? "active_pill"
-              : "idle",
+              : effectiveCollapsedWidget === "next_event"
+                ? "widget_event_pill"
+                : showMicroWidget
+                  ? "widget_pill"
+                  : "idle",
       );
     }
-  }, [isReminderPeek, isMediaInlinePill, pillActiveVisible, focus.lockedIn, stopPhoneTransferQuiet]);
+  }, [
+    isReminderPeek,
+    isMediaInlinePill,
+    pillActiveVisible,
+    focus.lockedIn,
+    effectiveCollapsedWidget,
+    showMicroWidget,
+    stopPhoneTransferQuiet,
+  ]);
 
   const handleDroppedPaths = useCallback(
     (paths: string[]) => {
@@ -1838,6 +1916,21 @@ export function Island() {
     }
   }, [demoMode]);
 
+  const expandRef = useRef(expand);
+  expandRef.current = expand;
+  const collapseRef = useRef(collapse);
+  collapseRef.current = collapse;
+  const handleSnipRef = useRef(handleSnip);
+  handleSnipRef.current = handleSnip;
+  const handleSendClipboardRef = useRef(handleSendClipboardToPhone);
+  handleSendClipboardRef.current = handleSendClipboardToPhone;
+  const focusLockedInRef = useRef(focus.lockedIn);
+  focusLockedInRef.current = focus.lockedIn;
+  const focusStartRef = useRef(focus.startLockIn);
+  focusStartRef.current = focus.startLockIn;
+  const focusTogglePauseRef = useRef(focus.togglePause);
+  focusTogglePauseRef.current = focus.togglePause;
+
   // Bind Tauri native events (including WebView2 OS file drag-and-drop).
   useEffect(() => {
     if (!isTauriEnv()) return;
@@ -2023,6 +2116,45 @@ export function Island() {
           setEditingPosition(false);
           setMenuOpen(false);
           setExpanded(false);
+        }),
+      );
+      unlisteners.push(
+        await listen<boolean>("island-fullscreen-changed", (event) => {
+          const isFs = Boolean(event.payload);
+          fullscreenHiddenRef.current = isFs;
+          setFullscreenHidden(isFs);
+          if (!isFs) {
+            setWidgetNowMs(Date.now());
+          }
+        }),
+      );
+      unlisteners.push(
+        await listen<HotkeysStatus>("hotkeys-status-changed", (event) => {
+          setHotkeysStatus(event.payload);
+        }),
+      );
+      unlisteners.push(
+        await listen<HotkeyActionId>("hotkey-action", (event) => {
+          const action = event.payload;
+          if (action === "toggle_pill") {
+            if (expandedRef.current) {
+              collapseRef.current();
+            } else {
+              expandRef.current();
+            }
+          } else if (action === "snip_tray") {
+            handleSnipRef.current();
+          } else if (action === "send_phone") {
+            handleSendClipboardRef.current();
+          } else if (action === "toggle_lockin") {
+            if (!focusLockedInRef.current) {
+              focusStartRef.current();
+            } else {
+              focusTogglePauseRef.current();
+            }
+            triggerBounce();
+            triggerReaction("happy");
+          }
         }),
       );
       unlisteners.push(
@@ -2548,6 +2680,9 @@ export function Island() {
       cursorSheenEnabled: patch.cursorSheenEnabled ?? preferences.cursorSheenEnabled,
       adaptiveAlbumGlow: patch.adaptiveAlbumGlow ?? preferences.adaptiveAlbumGlow,
       idleSleepEnabled: patch.idleSleepEnabled ?? preferences.idleSleepEnabled,
+      collapsedWidget: patch.collapsedWidget ?? preferences.collapsedWidget,
+      fullscreenAutoHide: patch.fullscreenAutoHide ?? preferences.fullscreenAutoHide,
+      hotkeys: patch.hotkeys ?? preferences.hotkeys,
     };
     setPreferences(merged);
     if (nextTool === "hidden" && activeSlide === "antigravity") {
@@ -2581,6 +2716,9 @@ export function Island() {
         cursorSheenEnabled: merged.cursorSheenEnabled,
         adaptiveAlbumGlow: merged.adaptiveAlbumGlow,
         idleSleepEnabled: merged.idleSleepEnabled,
+        collapsedWidget: merged.collapsedWidget,
+        fullscreenAutoHide: merged.fullscreenAutoHide,
+        hotkeys: merged.hotkeys,
       };
 
       window.clearTimeout(prefsSaveTimerRef.current);
@@ -2735,7 +2873,11 @@ export function Island() {
         ? ISLAND_GEOMETRY.mediaPillWidth
         : showActiveCapsule
           ? ISLAND_GEOMETRY.activePillWidth
-          : ISLAND_GEOMETRY.idlePillWidth;
+          : effectiveCollapsedWidget === "next_event"
+            ? ISLAND_GEOMETRY.widgetEventPillWidth
+            : showMicroWidget
+              ? ISLAND_GEOMETRY.widgetPillWidth
+              : ISLAND_GEOMETRY.idlePillWidth;
   const targetHeight = expanded
     ? isCalendarExpanded
       ? ISLAND_GEOMETRY.calendarPanelHeight
@@ -3280,10 +3422,10 @@ export function Island() {
                   }}
                   className="absolute inset-0 h-full w-full cursor-pointer overflow-hidden"
                 >
-                  {/* Expressive eyes smoothly glide between centered idle (x=40) and pinned left (x=14) */}
+                  {/* Expressive eyes smoothly glide between centered idle (x=40), micro-widget (x=16), and pinned left (x=14) */}
                   <motion.div
                     initial={false}
-                    animate={{ x: showActiveCapsule ? 14 : 40 }}
+                    animate={{ x: showActiveCapsule ? 14 : showMicroWidget ? 16 : 40 }}
                     transition={SPRING_MORPH}
                     className="pointer-events-none absolute inset-y-0 left-0 flex items-center justify-center"
                   >
@@ -3320,9 +3462,33 @@ export function Island() {
                       wakeKey={wakeKey}
                       expressionOverride={peekHappyHold ? "happy" : undefined}
                       disableBlink={peekHappyHold}
+                      paused={fullscreenHidden}
                       reaction={reaction}
                     />
                   </motion.div>
+
+                  {/* Whisper-quiet idle micro-widget (crossfades smoothly out when higher-priority states take over) */}
+                  <AnimatePresence initial={false}>
+                    {showMicroWidget && (
+                      <motion.div
+                        key={`micro-widget-${effectiveCollapsedWidget}`}
+                        initial={{ opacity: 0, x: -4 }}
+                        animate={{ opacity: 1, x: 0 }}
+                        exit={{ opacity: 0, x: -4 }}
+                        transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                        className="pointer-events-none absolute inset-y-0 left-0 right-0 flex items-center justify-center pl-[58px] pr-3.5"
+                      >
+                        <CollapsedMicroWidget
+                          mode={effectiveCollapsedWidget}
+                          weather={weather}
+                          weatherConfig={weatherConfig}
+                          agenda={agenda}
+                          powerStatus={powerStatus}
+                          nowMs={widgetNowMs}
+                        />
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
 
                   {/* Inner active / media controls fade & slide gently inside the clipped pill mask */}
                   <AnimatePresence initial={false}>
@@ -3825,7 +3991,10 @@ export function Island() {
                             theme={theme}
                             audio={audio}
                             agenda={agenda}
+                            weather={weather}
                             weatherConfig={weatherConfig}
+                            powerStatus={powerStatus}
+                            hotkeysStatus={hotkeysStatus}
                             demoMode={demoMode}
                             onChangeOffsets={handleOffsetChange}
                             onChangePreferences={handlePreferencesChange}
