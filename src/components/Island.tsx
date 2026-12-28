@@ -1,4 +1,6 @@
 import {
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
   useRef,
@@ -51,6 +53,8 @@ import {
 import { CalendarSlide } from "./CalendarSlide";
 import { VolumeSlide } from "./VolumeSlide";
 import { PositionEditor } from "./PositionEditor";
+
+const OnboardingWizard = lazy(() => import("./OnboardingWizard"));
 import {
   DEMO_ACTIVITY,
   DEMO_ANTIGRAVITY_SNAPSHOT,
@@ -304,6 +308,8 @@ export function Island() {
   const [demoMode, setDemoMode] = useState(false);
   const [demoView, setDemoView] = useState<string | null>(null);
   const [demoExpression, setDemoExpression] = useState<EyeExpression | undefined>(undefined);
+  const [onboardingActive, setOnboardingActive] = useState(false);
+  const [onboardingStep, setOnboardingStep] = useState(0);
 
   // Multi-provider Rust weather state (persisted active location, pinned cities, °F/°C)
   const [weather, setWeather] = useState<WeatherData | null>(null);
@@ -340,6 +346,9 @@ export function Island() {
   const containerRef = useRef<HTMLDivElement>(null);
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
+
+  const onboardingActiveRef = useRef(onboardingActive);
+  onboardingActiveRef.current = onboardingActive;
 
   const activeSlideRef = useRef(activeSlide);
   activeSlideRef.current = activeSlide;
@@ -686,7 +695,7 @@ export function Island() {
     trayStage === "uploading";
   useEffect(() => {
     if (!isTauriEnv()) return;
-    if (expanded || pillHovered || volPopoverOpen || trayBusy) {
+    if (onboardingActive || expanded || pillHovered || volPopoverOpen || trayBusy) {
       window.clearTimeout(lowMemTimerRef.current);
       lowMemTimerRef.current = undefined;
       window.clearTimeout(backdropClearTimerRef.current);
@@ -707,7 +716,7 @@ export function Island() {
       window.clearTimeout(backdropClearTimerRef.current);
       window.clearTimeout(lowMemTimerRef.current);
     };
-  }, [expanded, pillHovered, volPopoverOpen, trayBusy]);
+  }, [onboardingActive, expanded, pillHovered, volPopoverOpen, trayBusy]);
 
   // On-demand Antigravity snapshot: fetch ONLY when the tab is open; poll ONLY while actively running.
   const antigravityRunning = Boolean(
@@ -757,7 +766,10 @@ export function Island() {
     if (!isTauriEnv()) return;
 
     const hydrate = async () => {
-      const isDemo = await ipc.getDemoMode().catch(() => false);
+      const [isDemo, startOnboarding] = await Promise.all([
+        ipc.getDemoMode().catch(() => false),
+        ipc.getOnboardingActive().catch(() => false),
+      ]);
       if (isDemo) {
         setDemoMode(true);
         applyDemoData();
@@ -767,7 +779,16 @@ export function Island() {
           ipc.getWindowOffsets().then(setOffsets),
           ipc.getDisplayInfo().then(setDisplayInfo),
         ]);
-        if (view) {
+        if (view && view.startsWith("onboarding-step")) {
+          const parsed = Number.parseInt(view.replace("onboarding-step", ""), 10);
+          if (!Number.isNaN(parsed) && parsed >= 1 && parsed <= 4) {
+            setOnboardingStep(parsed - 1);
+          }
+        }
+        if (startOnboarding) {
+          onboardingActiveRef.current = true;
+          setOnboardingActive(true);
+        } else if (view) {
           switch (view) {
             case "idle":
               setActivity(EMPTY_ACTIVITY);
@@ -858,6 +879,10 @@ export function Island() {
             setTheme(next);
           }),
         ]);
+        if (startOnboarding) {
+          onboardingActiveRef.current = true;
+          setOnboardingActive(true);
+        }
       }
       requestAnimationFrame(() => {
         void ipc.markReady().then(() => {
@@ -1374,6 +1399,7 @@ export function Island() {
       );
       unlisteners.push(
         await listen("island-blur", () => {
+          if (onboardingActiveRef.current) return;
           if (!expandedRef.current) return;
           if (dragActiveRef.current) return;
           if (Date.now() < suppressBlurUntilRef.current) return;
@@ -1426,6 +1452,10 @@ export function Island() {
       );
       unlisteners.push(
         await listen("island-refresh-backdrop", () => {
+          if (onboardingActiveRef.current) {
+            refreshBackdrop(true);
+            return;
+          }
           refreshPillBackdrop(true);
           if (expandedRef.current) refreshBackdrop(true);
         }),
@@ -1801,6 +1831,88 @@ export function Island() {
     }
   };
 
+  const handleReplayOnboarding = useCallback(() => {
+    setMenuOpen(false);
+    setEditingPosition(false);
+    setExpanded(false);
+    setBackdropUrl(null);
+    setOnboardingStep(0);
+    onboardingActiveRef.current = true;
+    setOnboardingActive(true);
+    if (isTauriEnv()) {
+      void ipc.setOnboardingActive(true).then(() => {
+        window.setTimeout(() => {
+          refreshBackdrop(true);
+        }, 120);
+      });
+    }
+  }, [refreshBackdrop]);
+
+  const handleExitOnboarding = useCallback(() => {
+    onboardingActiveRef.current = false;
+    setOnboardingActive(false);
+    setBackdropUrl(null);
+    setExpanded(false);
+    setEditingPosition(false);
+    setMenuOpen(false);
+    if (isTauriEnv()) {
+      void ipc.completeOnboarding().then(() => {
+        window.setTimeout(() => {
+          refreshPillBackdrop(true);
+        }, 110);
+      });
+    }
+  }, [refreshPillBackdrop]);
+
+  const handleOnboardingPlacementChange = useCallback(
+    (preset: PositionPreset) => {
+      const cur = offsetsRef.current;
+      const next: WindowOffsets = {
+        ...cur,
+        positionPreset: preset,
+      };
+      setOffsets(next);
+      if (isTauriEnv()) {
+        void ipc
+          .setWindowOffsets(
+            cur.marginLeft,
+            cur.marginBottom,
+            preset,
+            cur.marginTop ?? 8,
+          )
+          .then(setOffsets)
+          .catch(() => {});
+      }
+    },
+    [],
+  );
+
+  const handleOnboardingWeatherLocation = useCallback(
+    (loc: WeatherLocation) => {
+      if (demoMode) {
+        setWeatherConfig((prev) =>
+          prev
+            ? { ...prev, active: loc }
+            : { active: loc, pinned: [loc], unit: "F" },
+        );
+        return;
+      }
+      void handleSelectWeatherLocation(loc);
+    },
+    [demoMode, handleSelectWeatherLocation],
+  );
+
+  const handleOnboardingWeatherUnit = useCallback(
+    (unit: WeatherUnit) => {
+      if (demoMode) {
+        setWeatherConfig((prev) => (prev ? { ...prev, unit } : null));
+        return;
+      }
+      void handleToggleWeatherUnit(unit);
+    },
+    [demoMode, handleToggleWeatherUnit],
+  );
+
   const isGlass = theme === "glass";
   const isAntigravityRim = antigravityRunning || activity.mode === "gemini";
 
@@ -1964,6 +2076,29 @@ export function Island() {
           : preferences.preferredBrowser === "firefox"
             ? "Firefox"
             : undefined;
+
+  if (onboardingActive) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <Suspense fallback={null}>
+          <OnboardingWizard
+            theme={theme}
+            backdropUrl={backdropUrl}
+            offsets={offsets}
+            audio={audio}
+            weatherConfig={weatherConfig}
+            demoMode={demoMode}
+            initialStep={onboardingStep}
+            onChangePlacement={handleOnboardingPlacementChange}
+            onSelectWeatherLocation={handleOnboardingWeatherLocation}
+            onToggleWeatherUnit={handleOnboardingWeatherUnit}
+            onFinish={handleExitOnboarding}
+            onSkip={handleExitOnboarding}
+          />
+        </Suspense>
+      </MotionConfig>
+    );
+  }
 
   return (
     <MotionConfig reducedMotion="user">
@@ -2687,6 +2822,7 @@ export function Island() {
                             onChangePreferences={handlePreferencesChange}
                             onReset={handleOffsetReset}
                             onDone={() => setEditingPosition(false)}
+                            onReplayOnboarding={handleReplayOnboarding}
                           />
                         </motion.div>
                       ) : (

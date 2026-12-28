@@ -10,7 +10,7 @@ It sits quietly in the corner of your taskbar until you need it—giving you qui
 
 <p>
   <a href="../../releases/latest"><img src="https://img.shields.io/badge/Windows-11-0078D6?style=flat-square&logo=windows11&logoColor=white" alt="Windows 11" /></a>
-  <a href="../../releases/latest"><img src="https://img.shields.io/badge/Release-v1.1.0-6366F1?style=flat-square" alt="Latest Release v1.1.0" /></a>
+  <a href="../../releases/latest"><img src="https://img.shields.io/badge/Release-v1.2.0-6366F1?style=flat-square" alt="Latest Release v1.2.0" /></a>
   <img src="https://img.shields.io/badge/Memory-%3C150%20MB-34D399?style=flat-square" alt="Under 150 MB RAM" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-94A3B8?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -122,8 +122,16 @@ It sits quietly in the corner of your taskbar until you need it—giving you qui
 ## Download & Setup
 
 1. Grab the latest build from **[Releases](../../releases/latest)** — pick the **portable `gemini-island.exe`** or the **installer** (`_x64-setup.exe` / `.msi`).
-2. Run **Gemini Island**. It docks cleanly along your taskbar and stays tucked in the system tray (no Alt+Tab clutter).
-3. Right-click the tray icon anytime to hide/show the pill, switch **Glass / Obsidian**, move it to the left or right corner, or quit.
+2. Run **Gemini Island**. On a fresh install, a quick 4-step **Welcome Tour** lets you pick your screen spot, set your weather city, and learn the essentials in under a minute (re-open it anytime via **Replay Welcome Tour** in Settings). Existing users keep their saved setup untouched.
+3. Right-click the tray icon anytime to hide/show the pill, switch **Glass / Obsidian**, move it to any corner or edge, or quit.
+
+<div align="center">
+
+<img src="docs/screenshots/onboarding.png" alt="Gemini Island first-launch Welcome Tour placement picker" width="600" />
+<br />
+<sub><em>Built-in first-launch welcome guide—pick any of the 7 screen spots right from the start.</em></sub>
+
+</div>
 
 ---
 

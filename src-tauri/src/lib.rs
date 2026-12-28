@@ -22,11 +22,16 @@ use tauri::{
 
 static DEMO_MODE: AtomicBool = AtomicBool::new(false);
 static DEMO_ALLOW_CAPTURE: AtomicBool = AtomicBool::new(false);
+static ONBOARDING_FLAG: AtomicBool = AtomicBool::new(false);
 static DEMO_VIEW: OnceLock<Option<String>> = OnceLock::new();
 static DEMO_POSITION: OnceLock<Option<String>> = OnceLock::new();
 
 pub fn is_demo_mode() -> bool {
     DEMO_MODE.load(Ordering::Relaxed)
+}
+
+pub fn is_onboarding_flag() -> bool {
+    ONBOARDING_FLAG.load(Ordering::Relaxed)
 }
 
 pub fn demo_allow_capture() -> bool {
@@ -66,6 +71,8 @@ pub fn run() {
     let args: Vec<String> = std::env::args().collect();
     let demo = args.iter().any(|arg| arg == "--demo");
     DEMO_MODE.store(demo, Ordering::Relaxed);
+    let onboarding_flag = args.iter().any(|arg| arg == "--onboarding");
+    ONBOARDING_FLAG.store(onboarding_flag, Ordering::Relaxed);
     if demo {
         let allow_cap = args.iter().any(|arg| arg == "--demo-allow-capture");
         DEMO_ALLOW_CAPTURE.store(allow_cap, Ordering::Relaxed);
@@ -174,6 +181,11 @@ pub fn run() {
             window::get_display_info,
             window::get_preferences,
             window::set_preferences,
+            window::get_onboarding_active,
+            window::set_onboarding_active,
+            window::complete_onboarding,
+            window::get_autostart_enabled,
+            window::set_autostart_enabled,
             window::get_theme,
             window::set_theme,
             window::capture_backdrop,

@@ -39,6 +39,13 @@ pub const PAD_VERT_EDGE: f64 = 4.0;
 pub const WINDOW_WIDTH: f64 = PAD_LEFT + CALENDAR_PANEL_WIDTH + PAD_RIGHT; // 596
 pub const WINDOW_HEIGHT: f64 = PAD_BOTTOM + CALENDAR_PANEL_HEIGHT + PAD_TOP; // 373
 
+// Centered onboarding wizard geometry (580×420 logical card + 16px shadow margin per side).
+pub const ONBOARDING_CARD_WIDTH: f64 = 580.0;
+pub const ONBOARDING_CARD_HEIGHT: f64 = 420.0;
+pub const ONBOARDING_SHADOW_PAD: f64 = 16.0;
+pub const ONBOARDING_WINDOW_WIDTH: f64 = ONBOARDING_CARD_WIDTH + ONBOARDING_SHADOW_PAD * 2.0; // 612
+pub const ONBOARDING_WINDOW_HEIGHT: f64 = ONBOARDING_CARD_HEIGHT + ONBOARDING_SHADOW_PAD * 2.0; // 452
+
 pub const MODE_IDLE: u8 = 0;
 pub const MODE_ACTIVE_PILL: u8 = 1;
 pub const MODE_EXPANDED: u8 = 2;
@@ -86,6 +93,10 @@ fn default_preferred_browser() -> String {
 
 fn default_show_antigravity_tab() -> bool {
     true
+}
+
+fn default_onboarding_completed() -> bool {
+    false
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,6 +263,8 @@ pub struct AppConfig {
     pub preferred_browser: String,
     #[serde(default = "default_show_antigravity_tab")]
     pub show_antigravity_tab: bool,
+    #[serde(default = "default_onboarding_completed")]
+    pub onboarding_completed: bool,
 }
 
 impl Default for AppConfig {
@@ -264,6 +277,7 @@ impl Default for AppConfig {
             position_preset: default_position_preset(),
             preferred_browser: default_preferred_browser(),
             show_antigravity_tab: default_show_antigravity_tab(),
+            onboarding_completed: default_onboarding_completed(),
         }
     }
 }
@@ -296,12 +310,16 @@ pub struct WindowController {
     pub hwnd_raw: Arc<AtomicUsize>,
     pub volume_popover: Arc<Mutex<VolumePopoverRect>>,
     pub config: Mutex<AppConfig>,
+    pub onboarding_active: Arc<AtomicBool>,
     pub monitor_started: AtomicBool,
     pub low_memory_mode: AtomicBool,
 }
 
 impl Default for WindowController {
     fn default() -> Self {
+        let cfg = load_config();
+        let start_onboarding = crate::is_onboarding_flag()
+            || (!crate::is_demo_mode() && !cfg.onboarding_completed);
         Self {
             expanded: Arc::new(AtomicBool::new(false)),
             drag_active: Arc::new(AtomicBool::new(false)),
@@ -311,22 +329,47 @@ impl Default for WindowController {
             ready: Arc::new(AtomicBool::new(false)),
             hwnd_raw: Arc::new(AtomicUsize::new(0)),
             volume_popover: Arc::new(Mutex::new(VolumePopoverRect::default())),
-            config: Mutex::new(load_config()),
+            config: Mutex::new(cfg),
+            onboarding_active: Arc::new(AtomicBool::new(start_onboarding)),
             monitor_started: AtomicBool::new(false),
             low_memory_mode: AtomicBool::new(false),
         }
     }
 }
 
-fn config_path() -> Option<PathBuf> {
+fn app_data_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA")
         .map(PathBuf::from)
-        .map(|p| p.join("gemini-island").join("config.json"))
+        .map(|p| p.join("gemini-island"))
+}
+
+fn config_path() -> Option<PathBuf> {
+    app_data_dir().map(|p| p.join("config.json"))
+}
+
+/// Detects saved data from an older version so existing users are never forced through onboarding.
+fn has_existing_user_data() -> bool {
+    let Some(dir) = app_data_dir() else {
+        return false;
+    };
+    let legacy_files = [
+        "config.json",
+        "google_calendar.dpapi",
+        "oauth_client.json",
+        "study_data.json",
+        "lockin_classes.json",
+        "weather_config.json",
+        "workspaces.json",
+        "focus_sand.json",
+        "tray_files.json",
+    ];
+    legacy_files.iter().any(|name| dir.join(name).is_file())
 }
 
 fn load_config() -> AppConfig {
     if crate::is_demo_mode() {
         let mut cfg = AppConfig::default();
+        cfg.onboarding_completed = !crate::is_onboarding_flag();
         if let Some(pos) = crate::demo_position() {
             cfg.position_preset = normalize_position_preset(pos);
         }
@@ -335,10 +378,20 @@ fn load_config() -> AppConfig {
     let Some(path) = config_path() else {
         return AppConfig::default();
     };
+    let existing_data = has_existing_user_data();
     let loaded = fs::read_to_string(&path)
         .ok()
-        .and_then(|raw| serde_json::from_str::<AppConfig>(&raw).ok())
-        .map(|mut cfg| {
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|val| {
+            let has_onboarding_key = val
+                .as_object()
+                .map(|m| m.contains_key("onboardingCompleted") || m.contains_key("onboarding_completed"))
+                .unwrap_or(false);
+            let mut cfg = serde_json::from_value::<AppConfig>(val).ok()?;
+            // Protect existing users upgrading from an older version lacking onboardingCompleted.
+            if !has_onboarding_key {
+                cfg.onboarding_completed = true;
+            }
             // Reset legacy 10px default margins to the flush 48px-taskbar defaults (12 left / 4 bottom).
             if cfg.margin_left == 10 && cfg.margin_bottom == 10 {
                 cfg.margin_left = DEFAULT_MARGIN_LEFT;
@@ -346,7 +399,7 @@ fn load_config() -> AppConfig {
             } else if cfg.margin_bottom == 10 {
                 cfg.margin_bottom = DEFAULT_MARGIN_BOTTOM;
             }
-            AppConfig {
+            Some(AppConfig {
                 margin_left: cfg.margin_left.clamp(0, 400),
                 margin_bottom: cfg.margin_bottom.clamp(0, 300),
                 margin_top: cfg.margin_top.clamp(0, 300),
@@ -354,12 +407,17 @@ fn load_config() -> AppConfig {
                 position_preset: normalize_position_preset(&cfg.position_preset),
                 preferred_browser: normalize_browser_pref(&cfg.preferred_browser),
                 show_antigravity_tab: cfg.show_antigravity_tab,
-            }
+                onboarding_completed: cfg.onboarding_completed,
+            })
         });
 
     match loaded {
         Some(cfg) => cfg,
-        None => AppConfig::default(),
+        None => {
+            let mut cfg = AppConfig::default();
+            cfg.onboarding_completed = existing_data;
+            cfg
+        }
     }
 }
 
@@ -426,6 +484,15 @@ mod win32 {
     static ANCHOR_MARGIN_LEFT: AtomicI32 = AtomicI32::new(DEFAULT_MARGIN_LEFT);
     static ANCHOR_MARGIN_BOTTOM: AtomicI32 = AtomicI32::new(DEFAULT_MARGIN_BOTTOM);
     static ANCHOR_MARGIN_TOP: AtomicI32 = AtomicI32::new(DEFAULT_MARGIN_TOP);
+    static ONBOARDING_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+    pub fn set_onboarding_atomic(active: bool) {
+        ONBOARDING_ACTIVE.store(active, Ordering::Relaxed);
+    }
+
+    pub fn is_onboarding_atomic() -> bool {
+        ONBOARDING_ACTIVE.load(Ordering::Relaxed)
+    }
 
     static TARGET_VALID: AtomicBool = AtomicBool::new(false);
     static TARGET_X: AtomicI32 = AtomicI32::new(0);
@@ -951,6 +1018,15 @@ mod win32 {
     ) -> Option<(i32, i32, i32, i32)> {
         let (_, mon) = primary_monitor_rect(Some(hwnd))?;
         let scale = scale_override.unwrap_or_else(|| dpi_scale_for_hwnd(hwnd));
+        if ONBOARDING_ACTIVE.load(Ordering::Relaxed) {
+            let win_w = (ONBOARDING_WINDOW_WIDTH * scale).round() as i32;
+            let win_h = (ONBOARDING_WINDOW_HEIGHT * scale).round() as i32;
+            let mon_w = mon.right - mon.left;
+            let mon_h = mon.bottom - mon.top;
+            let x = mon.left + (mon_w - win_w) / 2;
+            let y = mon.top + (mon_h - win_h) / 2;
+            return Some((x, y, win_w, win_h));
+        }
         let win_w = (WINDOW_WIDTH * scale).round() as i32;
         let win_h = (WINDOW_HEIGHT * scale).round() as i32;
         let pad_edge = (PAD_EDGE * scale).round() as i32;
@@ -1173,6 +1249,9 @@ mod win32 {
         drag_active: bool,
         preset: PositionPreset,
     ) -> (bool, bool) {
+        if ONBOARDING_ACTIVE.load(Ordering::Relaxed) {
+            return (true, true);
+        }
         let Some(hwnd) = window_hwnd(window) else {
             return (false, false);
         };
@@ -1603,9 +1682,11 @@ pub fn init_window(app: &AppHandle) {
     };
     let state = app.state::<WindowController>();
     let offsets = state.config.lock().unwrap().offsets();
+    let start_onboarding = state.onboarding_active.load(Ordering::Relaxed);
 
     #[cfg(target_os = "windows")]
     {
+        win32::set_onboarding_atomic(start_onboarding);
         win32::sync_anchor_atomics(&offsets);
         if let Some(hwnd) = win32::window_hwnd(&window) {
             state.hwnd_raw.store(hwnd as usize, Ordering::Relaxed);
@@ -1623,7 +1704,7 @@ pub fn init_window(app: &AppHandle) {
         win32::start_zorder_event_hook();
     }
 
-    let _ = window.set_ignore_cursor_events(true);
+    let _ = window.set_ignore_cursor_events(!start_onboarding);
     start_background_monitors(app.clone());
 }
 
@@ -1744,7 +1825,12 @@ fn start_background_monitors(app: AppHandle) {
 
                 #[cfg(target_os = "windows")]
                 {
-                    let is_fs = win32::is_foreground_fullscreen(hwnd_raw.load(Ordering::Relaxed));
+                    let is_onboarding = win32::is_onboarding_atomic();
+                    let is_fs = if is_onboarding {
+                        false
+                    } else {
+                        win32::is_foreground_fullscreen(hwnd_raw.load(Ordering::Relaxed))
+                    };
                     let was_fs = fs_hidden.swap(is_fs, Ordering::Relaxed);
 
                     let should_be_visible = !is_fs && !is_user_hidden;
@@ -1953,18 +2039,26 @@ pub fn mark_ready(window: WebviewWindow, state: State<'_, WindowController>) {
         return;
     }
     let offsets = state.config.lock().unwrap().offsets();
+    let start_onboarding = state.onboarding_active.load(Ordering::Relaxed);
     if !state.user_hidden.load(Ordering::Relaxed)
         && !state.fullscreen_hidden.load(Ordering::Relaxed)
     {
         #[cfg(target_os = "windows")]
         {
-            win32::show_as_tool_window(&window, offsets, false);
+            win32::set_onboarding_atomic(start_onboarding);
+            win32::show_as_tool_window(&window, offsets, start_onboarding);
             win32::set_hook_active(true);
+            if start_onboarding {
+                win32::sync_click_through(&window, true);
+            }
         }
         #[cfg(not(target_os = "windows"))]
         {
             let _ = offsets;
             let _ = window.show();
+            if start_onboarding {
+                let _ = window.set_focus();
+            }
         }
     }
 }
@@ -2115,7 +2209,13 @@ pub fn set_window_offsets(
         cfg.offsets()
     };
     #[cfg(target_os = "windows")]
-    win32::anchor_window(&window, &updated, true);
+    {
+        if win32::is_onboarding_atomic() {
+            win32::sync_anchor_atomics(&updated);
+        } else {
+            win32::anchor_window(&window, &updated, true);
+        }
+    }
     let _ = &window;
     updated
 }
@@ -2178,6 +2278,212 @@ pub fn set_preferences(
     }
     save_config(&cfg);
     cfg.preferences()
+}
+
+#[tauri::command]
+pub fn get_onboarding_active(state: State<'_, WindowController>) -> bool {
+    state.onboarding_active.load(Ordering::Relaxed)
+}
+
+fn apply_onboarding_mode(
+    active: bool,
+    app: &AppHandle,
+    window: &WebviewWindow,
+    state: &WindowController,
+) {
+    state.onboarding_active.store(active, Ordering::SeqCst);
+    state.user_hidden.store(false, Ordering::Relaxed);
+    let offsets = state.config.lock().unwrap().offsets();
+
+    #[cfg(target_os = "windows")]
+    {
+        win32::set_onboarding_atomic(active);
+        win32::sync_anchor_atomics(&offsets);
+        if active {
+            apply_memory_usage_level(window, state, false);
+            state.expanded.store(false, Ordering::Relaxed);
+            state.pill_mode.store(MODE_IDLE, Ordering::Relaxed);
+            win32::sync_click_through(window, true);
+            win32::show_as_tool_window(window, offsets, true);
+            win32::set_hook_active(true);
+        } else {
+            state.expanded.store(false, Ordering::Relaxed);
+            state.pill_mode.store(MODE_IDLE, Ordering::Relaxed);
+            *state.volume_popover.lock().unwrap() = VolumePopoverRect::default();
+            win32::anchor_window(window, &offsets, true);
+            let preset = PositionPreset::from_str(&offsets.position_preset);
+            let (in_active, _) =
+                win32::hit_test_cursor(window, MODE_IDLE, VolumePopoverRect::default(), false, preset);
+            win32::sync_click_through(window, in_active);
+            win32::set_hook_active(true);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (offsets, state);
+        if active {
+            let _ = window.set_ignore_cursor_events(false);
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }
+    let _ = app.emit("island-refresh-backdrop", ());
+}
+
+#[tauri::command]
+pub fn set_onboarding_active(
+    active: bool,
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, WindowController>,
+) {
+    apply_onboarding_mode(active, &app, &window, &state);
+}
+
+#[tauri::command]
+pub fn complete_onboarding(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, WindowController>,
+) {
+    {
+        let mut cfg = state.config.lock().unwrap();
+        if !cfg.onboarding_completed {
+            cfg.onboarding_completed = true;
+            save_config(&cfg);
+        }
+    }
+    apply_onboarding_mode(false, &app, &window, &state);
+}
+
+#[cfg(target_os = "windows")]
+const AUTOSTART_RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(target_os = "windows")]
+const AUTOSTART_VALUE_NAME: &str = "Gemini Island";
+
+#[tauri::command]
+pub fn get_autostart_enabled() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::System::Registry::{
+            RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ,
+        };
+        let subkey: Vec<u16> = OsStr::new(AUTOSTART_RUN_SUBKEY)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let name: Vec<u16> = OsStr::new(AUTOSTART_VALUE_NAME)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut size: u32 = 0;
+        let rc = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut size,
+            )
+        };
+        rc == 0 && size > 2
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+#[tauri::command]
+pub fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
+    if crate::is_demo_mode() {
+        return Ok(enabled);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::System::Registry::{
+            RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+            KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
+        };
+        let subkey: Vec<u16> = OsStr::new(AUTOSTART_RUN_SUBKEY)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let name: Vec<u16> = OsStr::new(AUTOSTART_VALUE_NAME)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        let mut hkey: HKEY = std::ptr::null_mut();
+        let open_rc = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                std::ptr::null_mut(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_SET_VALUE,
+                std::ptr::null(),
+                &mut hkey,
+                std::ptr::null_mut(),
+            )
+        };
+        if open_rc != 0 || hkey.is_null() {
+            return Err(format!("Registry open failed ({open_rc})"));
+        }
+
+        let res = if enabled {
+            match std::env::current_exe() {
+                Ok(exe) => {
+                    let quoted = format!("\"{}\"", exe.display());
+                    let data: Vec<u16> = OsStr::new(&quoted)
+                        .encode_wide()
+                        .chain(std::iter::once(0))
+                        .collect();
+                    let byte_len = (data.len() * std::mem::size_of::<u16>()) as u32;
+                    let rc = unsafe {
+                        RegSetValueExW(
+                            hkey,
+                            name.as_ptr(),
+                            0,
+                            REG_SZ,
+                            data.as_ptr() as *const u8,
+                            byte_len,
+                        )
+                    };
+                    if rc == 0 {
+                        Ok(true)
+                    } else {
+                        Err(format!("Failed to write startup entry ({rc})"))
+                    }
+                }
+                Err(e) => Err(format!("Failed to resolve executable path: {e}")),
+            }
+        } else {
+            // ERROR_FILE_NOT_FOUND == 2 means already disabled.
+            let rc = unsafe { RegDeleteValueW(hkey, name.as_ptr()) };
+            if rc == 0 || rc == 2 {
+                Ok(false)
+            } else {
+                Err(format!("Failed to remove startup entry ({rc})"))
+            }
+        };
+
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        res
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(enabled)
+    }
 }
 
 #[tauri::command]

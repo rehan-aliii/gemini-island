@@ -15,6 +15,9 @@ export const ISLAND_GEOMETRY = {
   padTop: 24,
   windowWidth: 596,
   windowHeight: 373,
+  onboardingCardWidth: 580,
+  onboardingCardHeight: 420,
+  onboardingShadowPad: 16,
 } as const;
 
 export type PillMode =

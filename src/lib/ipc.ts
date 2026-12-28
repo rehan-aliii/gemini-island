@@ -93,6 +93,21 @@ export const setPreferences = (
     showAntigravityTab: showAntigravityTab ?? null,
   });
 
+export const getOnboardingActive = (): Promise<boolean> =>
+  invoke("get_onboarding_active");
+
+export const setOnboardingActive = (active: boolean): Promise<void> =>
+  invoke("set_onboarding_active", { active });
+
+export const completeOnboarding = (): Promise<void> =>
+  invoke("complete_onboarding");
+
+export const getAutostartEnabled = (): Promise<boolean> =>
+  invoke("get_autostart_enabled");
+
+export const setAutostartEnabled = (enabled: boolean): Promise<boolean> =>
+  invoke("set_autostart_enabled", { enabled });
+
 export const getDemoMode = (): Promise<boolean> => invoke("get_demo_mode");
 
 export const getDemoView = (): Promise<string | null> => invoke("get_demo_view");

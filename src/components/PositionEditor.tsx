@@ -1,4 +1,4 @@
-import { Minus, Move, Plus, RotateCcw } from "lucide-react";
+import { Minus, Move, Plus, RotateCcw, Sparkles } from "lucide-react";
 import { motion } from "framer-motion";
 import {
   ISLAND_GEOMETRY,
@@ -23,6 +23,7 @@ interface PositionEditorProps {
   onChangePreferences: (next: Partial<AppPreferences>) => void;
   onReset: () => void;
   onDone: () => void;
+  onReplayOnboarding?: () => void;
 }
 
 const BROWSER_OPTIONS: Array<{ value: PreferredBrowser; label: string }> = [
@@ -101,6 +102,7 @@ export function PositionEditor({
   onChangePreferences,
   onReset,
   onDone,
+  onReplayOnboarding,
 }: PositionEditorProps) {
   const clamp = (val: number, min: number, max: number) =>
     Math.max(min, Math.min(max, val));
@@ -242,6 +244,17 @@ export function PositionEditor({
               <div className="h-[2px] w-14 rounded-full bg-white/22" />
             </div>
           </div>
+
+          {onReplayOnboarding && (
+            <button
+              type="button"
+              onClick={onReplayOnboarding}
+              className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-white/[0.07] py-1 text-[10px] font-medium text-white/76 ring-1 ring-white/[0.09] transition-colors hover:bg-white/[0.13] hover:text-white"
+            >
+              <Sparkles className="h-3 w-3 text-white/65" />
+              Replay Welcome Tour
+            </button>
+          )}
         </div>
 
         {/* Right Column: Fine-Tune Margins + Browser & Tab Preferences */}
