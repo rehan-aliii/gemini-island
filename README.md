@@ -34,7 +34,7 @@
 
 Gemini Island 2.0 turns a quiet corner pill into a fast, private everyday toolkit for Windows 11—while staying tiny, calm, and well under 150 MB of RAM.
 
-- **Instant Wi-Fi Phone Transfer** — Beam any file, screenshot, or clipboard link straight to your phone with a local QR code. No apps, accounts, or cloud uploads.
+- **Instant Wi-Fi Phone Transfer** — Two-way local QR transfer (PC ↔ Phone): beam files, screenshots, or links straight between your laptop and iPhone/Android. No apps, accounts, or cloud uploads.
 - **Snip-to-Tray + Offline File Converter & Compressor** — Grab a screen region right into the Tray, or drop images, PDFs, CSVs, and docs to convert, merge, zip, or shrink completely offline.
 - **Expressive Companion Eyes & 3 Glass Presets** — Smooth eyes react to music, volume, charging, file drops, and idle naps, paired with **Clear Crystal**, **Smoked Glass**, and **Frosted Ice** (plus dark **Obsidian**).
 - **Collapsed Pill Micro-Widgets** — Keep **Weather**, **Next Event**, **Battery %**, or a **Clock** right beside the eyes while the pill rests—or keep it **Eyes Only**.
@@ -65,7 +65,7 @@ Gemini Island 2.0 turns a quiet corner pill into a fast, private everyday toolki
 
 - **Snip-to-Tray** — Native Windows region capture that saves straight into your Tray and copies to your clipboard in one motion.
 - **Convert & Compress** — Drop PNG, JPEG, WebP, PDF, Markdown, CSV, or multiple files to convert formats, merge PDFs, zip bundles, or shrink file sizes offline. Originals are never overwritten.
-- **Phone Transfer** — Spins up a temporary local Wi-Fi link with a crisp QR code. Scan with any iPhone or Android camera on the same network—sessions expire automatically and never touch the cloud.
+- **Phone Transfer** — Two-way local Wi-Fi transfer (PC ↔ Phone) with a crisp QR code. Send files or links to your phone, or receive photos, files, and links straight into your Tray/clipboard—sessions expire automatically and never touch the cloud.
 - **Drop-to-Mail** — Still want email? Drag any file onto the pill and open a ready-to-send Gmail draft with the attachment already added.
 
 ---
