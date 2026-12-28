@@ -1,6 +1,6 @@
 [package]
 name = "gemini-island"
-version = "1.3.0"
+version = "2.0.0"
 description = "Ultra-lightweight Dynamic Island-style desktop pill for Windows 11"
 edition = "2021"
 
