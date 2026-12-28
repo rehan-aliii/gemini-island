@@ -121,7 +121,7 @@ pub fn run() {
             let theme_item =
                 MenuItemBuilder::with_id("theme", "Switch Glass / Obsidian").build(app)?;
             let offset_item =
-                MenuItemBuilder::with_id("offset", "Adjust Position/Offset").build(app)?;
+                MenuItemBuilder::with_id("offset", "Settings").build(app)?;
             let quit_item = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
 
             let menu = MenuBuilder::new(app)
@@ -196,6 +196,8 @@ pub fn run() {
             window::set_autostart_enabled,
             window::get_theme,
             window::set_theme,
+            window::get_power_status,
+            window::get_system_idle_secs,
             window::capture_backdrop,
             window::capture_pill_backdrop,
             window::set_memory_usage_low,

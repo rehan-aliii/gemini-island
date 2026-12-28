@@ -109,6 +109,39 @@ fn default_onboarding_completed() -> bool {
     false
 }
 
+fn default_glass_preset() -> String {
+    "clear".to_string()
+}
+
+fn default_blur_strength() -> u32 {
+    10
+}
+
+fn default_glass_opacity() -> u32 {
+    34
+}
+
+fn default_true() -> bool {
+    true
+}
+
+pub fn normalize_glass_preset(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "smoked" | "smoked-glass" | "smoked_glass" => "smoked".to_string(),
+        "frosted" | "frosted-ice" | "frosted_ice" => "frosted".to_string(),
+        _ => "clear".to_string(),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerStatus {
+    pub on_ac: bool,
+    pub battery_percent: Option<u8>,
+    pub has_battery: bool,
+    pub just_plugged_in: bool,
+}
+
 pub fn normalize_ai_provider(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "chatgpt" | "openai" => "chatgpt".to_string(),
@@ -317,6 +350,18 @@ pub struct AppPreferences {
     pub custom_tool_name: String,
     #[serde(default)]
     pub custom_tool_target: String,
+    #[serde(default = "default_glass_preset")]
+    pub glass_preset: String,
+    #[serde(default = "default_blur_strength")]
+    pub blur_strength: u32,
+    #[serde(default = "default_glass_opacity")]
+    pub glass_opacity: u32,
+    #[serde(default = "default_true")]
+    pub cursor_sheen_enabled: bool,
+    #[serde(default = "default_true")]
+    pub adaptive_album_glow: bool,
+    #[serde(default = "default_true")]
+    pub idle_sleep_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -350,6 +395,18 @@ pub struct AppConfig {
     pub custom_tool_target: String,
     #[serde(default = "default_onboarding_completed")]
     pub onboarding_completed: bool,
+    #[serde(default = "default_glass_preset")]
+    pub glass_preset: String,
+    #[serde(default = "default_blur_strength")]
+    pub blur_strength: u32,
+    #[serde(default = "default_glass_opacity")]
+    pub glass_opacity: u32,
+    #[serde(default = "default_true")]
+    pub cursor_sheen_enabled: bool,
+    #[serde(default = "default_true")]
+    pub adaptive_album_glow: bool,
+    #[serde(default = "default_true")]
+    pub idle_sleep_enabled: bool,
 }
 
 impl Default for AppConfig {
@@ -369,6 +426,12 @@ impl Default for AppConfig {
             custom_tool_name: String::new(),
             custom_tool_target: String::new(),
             onboarding_completed: default_onboarding_completed(),
+            glass_preset: default_glass_preset(),
+            blur_strength: default_blur_strength(),
+            glass_opacity: default_glass_opacity(),
+            cursor_sheen_enabled: true,
+            adaptive_album_glow: true,
+            idle_sleep_enabled: true,
         }
     }
 }
@@ -393,6 +456,12 @@ impl AppConfig {
             workspace_tool: self.workspace_tool.clone(),
             custom_tool_name: self.custom_tool_name.clone(),
             custom_tool_target: self.custom_tool_target.clone(),
+            glass_preset: self.glass_preset.clone(),
+            blur_strength: self.blur_strength,
+            glass_opacity: self.glass_opacity,
+            cursor_sheen_enabled: self.cursor_sheen_enabled,
+            adaptive_album_glow: self.adaptive_album_glow,
+            idle_sleep_enabled: self.idle_sleep_enabled,
         }
     }
 }
@@ -521,6 +590,12 @@ fn load_config() -> AppConfig {
                 custom_tool_name: cfg.custom_tool_name.trim().to_string(),
                 custom_tool_target: cfg.custom_tool_target.trim().to_string(),
                 onboarding_completed: cfg.onboarding_completed,
+                glass_preset: normalize_glass_preset(&cfg.glass_preset),
+                blur_strength: cfg.blur_strength.clamp(0, 32),
+                glass_opacity: cfg.glass_opacity.clamp(10, 90),
+                cursor_sheen_enabled: cfg.cursor_sheen_enabled,
+                adaptive_album_glow: cfg.adaptive_album_glow,
+                idle_sleep_enabled: cfg.idle_sleep_enabled,
             })
         });
 
@@ -584,8 +659,62 @@ mod win32 {
 
     const WM_POWERBROADCAST: u32 = 0x0218;
     const PBT_APMRESUMESUSPEND: usize = 0x0007;
+    const PBT_APMPOWERSTATUSCHANGE: usize = 0x000A;
     const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
     const SUBCLASS_ID: usize = 0x4749_534C; // "GISL"
+
+    static PENDING_POWER_EVENT: AtomicBool = AtomicBool::new(false);
+    static PREV_AC_ONLINE: AtomicU8 = AtomicU8::new(2); // 0=battery, 1=AC, 2=unknown
+
+    pub fn take_pending_power_event() -> bool {
+        PENDING_POWER_EVENT.swap(false, Ordering::Relaxed)
+    }
+
+    pub fn read_power_status() -> PowerStatus {
+        use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+        unsafe {
+            let mut sps: SYSTEM_POWER_STATUS = std::mem::zeroed();
+            if GetSystemPowerStatus(&mut sps) == 0 {
+                return PowerStatus {
+                    on_ac: true,
+                    battery_percent: None,
+                    has_battery: false,
+                    just_plugged_in: false,
+                };
+            }
+            let has_battery = sps.BatteryFlag != 128 && sps.BatteryFlag != 255;
+            let on_ac = sps.ACLineStatus != 0;
+            let battery_percent = if has_battery && sps.BatteryLifePercent <= 100 {
+                Some(sps.BatteryLifePercent)
+            } else {
+                None
+            };
+            let prev = PREV_AC_ONLINE.swap(if on_ac { 1 } else { 0 }, Ordering::Relaxed);
+            let just_plugged_in = prev == 0 && on_ac;
+            PowerStatus {
+                on_ac,
+                battery_percent,
+                has_battery,
+                just_plugged_in,
+            }
+        }
+    }
+
+    pub fn read_system_idle_secs() -> u32 {
+        use windows_sys::Win32::System::SystemInformation::GetTickCount;
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+        unsafe {
+            let mut lii = LASTINPUTINFO {
+                cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+                dwTime: 0,
+            };
+            if GetLastInputInfo(&mut lii) == 0 {
+                return 0;
+            }
+            let now = GetTickCount();
+            now.wrapping_sub(lii.dwTime) / 1000
+        }
+    }
 
     static HOOK_HWND: AtomicUsize = AtomicUsize::new(0);
     static HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -946,6 +1075,11 @@ mod win32 {
             msg == WM_SETTINGCHANGE && (wparam == SPI_SETWORKAREA as usize || wparam == 0);
         let is_power_wake = msg == WM_POWERBROADCAST
             && (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND);
+        let is_power_status = msg == WM_POWERBROADCAST && wparam == PBT_APMPOWERSTATUSCHANGE;
+
+        if is_power_status {
+            PENDING_POWER_EVENT.store(true, Ordering::Relaxed);
+        }
 
         if is_taskbar_created || is_display_change || is_setting_change || is_power_wake {
             let res = DefSubclassProc(hwnd, msg, wparam, lparam);
@@ -1825,6 +1959,7 @@ pub fn init_window(app: &AppHandle) {
             win32::anchor_window(&win, &offsets, true);
         });
         win32::start_zorder_event_hook();
+        let _ = win32::read_power_status();
     }
 
     let _ = window.set_ignore_cursor_events(!start_onboarding);
@@ -1894,6 +2029,11 @@ fn start_background_monitors(app: AppHandle) {
 
             #[cfg(target_os = "windows")]
             {
+                if win32::take_pending_power_event() {
+                    let ps = win32::read_power_status();
+                    let _ = hit_app.emit("power-status-changed", ps);
+                }
+
                 let near_window = if let Some(window) = hit_app.get_webview_window("main") {
                     let is_drag = drag_active.load(Ordering::Relaxed);
                     let mode = if is_drag {
@@ -1941,6 +2081,7 @@ fn start_background_monitors(app: AppHandle) {
         .name("island-fullscreen".into())
         .spawn(move || {
             let mut ready_ticks: u64 = 0;
+            let mut system_is_idle = false;
             loop {
                 thread::sleep(Duration::from_millis(500));
 
@@ -1954,6 +2095,27 @@ fn start_background_monitors(app: AppHandle) {
                 }
 
                 ready_ticks = ready_ticks.saturating_add(1);
+
+                // Lightweight idle sleep/wake check via Win32 GetLastInputInfo:
+                // every 10s (20 ticks) while awake, every 1s (2 ticks) while asleep for instant wake.
+                #[cfg(target_os = "windows")]
+                {
+                    let should_check_idle = if system_is_idle {
+                        ready_ticks % 2 == 0
+                    } else {
+                        ready_ticks % 20 == 0
+                    };
+                    if should_check_idle {
+                        let idle_secs = win32::read_system_idle_secs();
+                        let next_idle = idle_secs >= 600;
+                        if next_idle != system_is_idle {
+                            system_is_idle = next_idle;
+                            let _ = fs_app.emit("system-idle-changed", next_idle);
+                        }
+                    }
+                }
+                #[cfg(not(target_os = "windows"))]
+                let _ = system_is_idle;
 
                 #[cfg(target_os = "windows")]
                 {
@@ -2464,6 +2626,12 @@ pub fn set_preferences(
     workspace_tool: Option<String>,
     custom_tool_name: Option<String>,
     custom_tool_target: Option<String>,
+    glass_preset: Option<String>,
+    blur_strength: Option<u32>,
+    glass_opacity: Option<u32>,
+    cursor_sheen_enabled: Option<bool>,
+    adaptive_album_glow: Option<bool>,
+    idle_sleep_enabled: Option<bool>,
     state: State<'_, WindowController>,
 ) -> AppPreferences {
     let mut cfg = state.config.lock().unwrap();
@@ -2495,6 +2663,24 @@ pub fn set_preferences(
     }
     if let Some(target) = custom_tool_target {
         cfg.custom_tool_target = target.trim().to_string();
+    }
+    if let Some(preset) = glass_preset {
+        cfg.glass_preset = normalize_glass_preset(&preset);
+    }
+    if let Some(blur) = blur_strength {
+        cfg.blur_strength = blur.clamp(0, 32);
+    }
+    if let Some(opacity) = glass_opacity {
+        cfg.glass_opacity = opacity.clamp(10, 90);
+    }
+    if let Some(sheen) = cursor_sheen_enabled {
+        cfg.cursor_sheen_enabled = sheen;
+    }
+    if let Some(glow) = adaptive_album_glow {
+        cfg.adaptive_album_glow = glow;
+    }
+    if let Some(sleep) = idle_sleep_enabled {
+        cfg.idle_sleep_enabled = sleep;
     }
     sync_workspace_tool_atomic(&cfg.workspace_tool);
     save_config(&cfg);
@@ -2719,4 +2905,33 @@ pub fn set_theme(theme: String, state: State<'_, WindowController>) -> String {
     cfg.theme = normalized.clone();
     save_config(&cfg);
     normalized
+}
+
+#[tauri::command]
+pub fn get_power_status() -> PowerStatus {
+    #[cfg(target_os = "windows")]
+    {
+        return win32::read_power_status();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        PowerStatus {
+            on_ac: true,
+            battery_percent: None,
+            has_battery: false,
+            just_plugged_in: false,
+        }
+    }
+}
+
+#[tauri::command]
+pub fn get_system_idle_secs() -> u32 {
+    #[cfg(target_os = "windows")]
+    {
+        return win32::read_system_idle_secs();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        0
+    }
 }

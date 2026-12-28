@@ -10,6 +10,7 @@ import type {
   DisplayInfo,
   FileToolsCapabilities,
   FocusSandData,
+  GlassPreset,
   GmailDraftResult,
   IslandTheme,
   LaunchResult,
@@ -19,6 +20,7 @@ import type {
   PhoneTransferSession,
   PillMode,
   PositionPreset,
+  PowerStatus,
   PreferredBrowser,
   SnipResult,
   StudyData,
@@ -101,6 +103,12 @@ export const setPreferences = (patch: {
   workspaceTool?: WorkspaceToolId;
   customToolName?: string;
   customToolTarget?: string;
+  glassPreset?: GlassPreset;
+  blurStrength?: number;
+  glassOpacity?: number;
+  cursorSheenEnabled?: boolean;
+  adaptiveAlbumGlow?: boolean;
+  idleSleepEnabled?: boolean;
 }): Promise<AppPreferences> =>
   invoke("set_preferences", {
     preferredBrowser: patch.preferredBrowser ?? null,
@@ -111,7 +119,19 @@ export const setPreferences = (patch: {
     workspaceTool: patch.workspaceTool ?? null,
     customToolName: patch.customToolName ?? null,
     customToolTarget: patch.customToolTarget ?? null,
+    glassPreset: patch.glassPreset ?? null,
+    blurStrength: patch.blurStrength ?? null,
+    glassOpacity: patch.glassOpacity ?? null,
+    cursorSheenEnabled: patch.cursorSheenEnabled ?? null,
+    adaptiveAlbumGlow: patch.adaptiveAlbumGlow ?? null,
+    idleSleepEnabled: patch.idleSleepEnabled ?? null,
   });
+
+export const getPowerStatus = (): Promise<PowerStatus> =>
+  invoke("get_power_status");
+
+export const getSystemIdleSecs = (): Promise<number> =>
+  invoke("get_system_idle_secs");
 
 export const getOnboardingActive = (): Promise<boolean> =>
   invoke("get_onboarding_active");

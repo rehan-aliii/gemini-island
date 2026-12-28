@@ -59,6 +59,7 @@ export interface TrayErrorState {
 interface TraySlideProps {
   stage: TrayStage;
   dragFileCount: number;
+  dragProximity?: number;
   stagedFiles: TrayFileItem[];
   keptFiles: TrayFileItem[];
   progressPercent: number;
@@ -337,10 +338,12 @@ const BLOB_STRETCHED_PATH =
 function HoverGulpOrb({
   stage,
   dragFileCount,
+  dragProximity = 0,
   look,
 }: {
   stage: "hover" | "gulping";
   dragFileCount: number;
+  dragProximity?: number;
   look: { x: number; y: number };
 }) {
   const isHover = stage === "hover";
@@ -453,10 +456,12 @@ function HoverGulpOrb({
         <div className="relative z-10">
           <CompanionEyes
             variant="tray"
-            expressionOverride={isHover ? "eager" : "contented"}
+            dragActive={isHover}
+            dragProximity={isHover ? dragProximity : 0}
+            expressionOverride={isHover ? undefined : "contented"}
             disableBlink
-            lookX={isHover ? look.x * 0.45 : 0}
-            lookY={isHover ? -0.38 : 0.06}
+            lookX={isHover ? look.x * (0.55 + dragProximity * 0.4) : 0}
+            lookY={isHover ? Math.max(-0.6, Math.min(0.45, look.y * 0.6 - 0.18)) : 0.06}
           />
         </div>
       </motion.div>
@@ -634,6 +639,7 @@ function formatCountdown(secs: number): string {
 export function TraySlide({
   stage,
   dragFileCount,
+  dragProximity = 0,
   stagedFiles,
   keptFiles,
   progressPercent,
@@ -718,6 +724,7 @@ export function TraySlide({
             <HoverGulpOrb
               stage={stage}
               dragFileCount={dragFileCount}
+              dragProximity={dragProximity}
               look={look}
             />
 

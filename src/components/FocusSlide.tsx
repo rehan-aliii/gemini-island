@@ -105,6 +105,9 @@ export function FocusSlide({
   const [summaryFilter, setSummaryFilter] = useState<SummaryFilter>("all");
   const [confirmReset, setConfirmReset] = useState(false);
 
+  // Celebratory happy blink (^ ^) briefly after finishing a Lock-In session
+  const [celebrating, setCelebrating] = useState(false);
+
   const visibleClasses = classes.filter((c) => !c.hidden);
 
   const submitClass = (e: FormEvent) => {
@@ -405,6 +408,8 @@ export function FocusSlide({
                 transition={SPRING_PRESS}
                 onClick={() => {
                   const res = endLockIn();
+                  setCelebrating(true);
+                  window.setTimeout(() => setCelebrating(false), 1800);
                   onLockInEnd?.(res.saved);
                 }}
                 title="End Session & Pour Sand"
@@ -527,7 +532,9 @@ export function FocusSlide({
             >
               <CompanionEyes
                 variant="monitor"
-                focused={!pouringEvent}
+                focused={false}
+                expressionOverride={celebrating ? "happy" : undefined}
+                disableBlink={celebrating}
                 lookX={look.x * 0.45}
                 lookY={look.y * 0.3}
                 reaction={reaction}

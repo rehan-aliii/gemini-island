@@ -25,12 +25,12 @@ import {
   Inbox,
   Moon,
   MoreHorizontal,
-  Move,
   Music2,
   Pause,
   Play,
   Power,
   RefreshCw,
+  Settings,
   SkipBack,
   SkipForward,
   Sparkles,
@@ -41,7 +41,13 @@ import {
 } from "lucide-react";
 import { AiProviderIcon, getAiOpenLabel } from "./AiProviderIcon";
 import { getWorkspaceToolIcon, getWorkspaceToolLabel } from "./WorkspaceToolMeta";
-import { CompanionEyes, type CompanionReaction, type EyeExpression } from "./CompanionFace";
+import {
+  CompanionEyes,
+  type CompanionReaction,
+  type EyeExpression,
+  type SleepPhase,
+} from "./CompanionFace";
+import { extractAlbumAccent, type AlbumAccent } from "../lib/albumAccent";
 import { AudioVisualizer } from "./AudioVisualizer";
 import { HomeSlide } from "./HomeSlide";
 import { AntigravitySlide } from "./AntigravitySlide";
@@ -76,6 +82,8 @@ import { WEATHER_REFRESH_MS } from "../lib/weather";
 import { useFocusMode } from "../lib/useFocusMode";
 import { useTaskReminders } from "../lib/useReminders";
 import {
+  DEFAULT_VISUAL_PREFS,
+  GLASS_PRESETS,
   ISLAND_GEOMETRY,
   SLIDE_ORDER,
   normalizePositionPreset,
@@ -92,6 +100,7 @@ import {
   type PhoneTransferStatusPayload,
   type PillMode,
   type PositionPreset,
+  type PowerStatus,
   type SlideId,
   type TrayConvertBanner,
   type TrayFileItem,
@@ -108,7 +117,7 @@ import {
 const SPRING_MORPH = {
   type: "spring" as const,
   stiffness: 260,
-  damping: 30,
+  damping: 28,
   mass: 0.9,
 };
 
@@ -120,8 +129,9 @@ const SPRING_HOVER = {
 
 const SPRING_TAB = {
   type: "spring" as const,
-  stiffness: 300,
-  damping: 32,
+  stiffness: 280,
+  damping: 29,
+  mass: 0.9,
 };
 
 const CONTENT_TRANSITION = {
@@ -131,16 +141,25 @@ const CONTENT_TRANSITION = {
 
 const SLIDE_VARIANTS = {
   enter: (direction: number) => ({
-    x: direction >= 0 ? 4 : -4,
+    x: direction >= 0 ? 5 : -5,
     opacity: 0,
   }),
   center: {
     x: 0,
     opacity: 1,
+    transition: {
+      duration: 0.28,
+      ease: [0.22, 1, 0.36, 1] as const,
+      delay: 0.025,
+    },
   },
   exit: (direction: number) => ({
-    x: direction >= 0 ? -4 : 4,
+    x: direction >= 0 ? -5 : 5,
     opacity: 0,
+    transition: {
+      duration: 0.16,
+      ease: [0.22, 1, 0.36, 1] as const,
+    },
   }),
 };
 
@@ -321,7 +340,29 @@ export function Island() {
     workspaceTool: "antigravity",
     customToolName: "",
     customToolTarget: "",
+    ...DEFAULT_VISUAL_PREFS,
   });
+  const [albumAccent, setAlbumAccent] = useState<AlbumAccent | null>(null);
+  const [powerStatus, setPowerStatus] = useState<PowerStatus>({
+    onAc: true,
+    batteryPercent: null,
+    hasBattery: false,
+    justPluggedIn: false,
+  });
+  const [pluggedInPulse, setPluggedInPulse] = useState(false);
+  const pluggedInTimerRef = useRef<number | undefined>(undefined);
+  const [sleepPhase, setSleepPhase] = useState<SleepPhase>("awake");
+  const [wakeKey, setWakeKey] = useState(0);
+  const sleepPhaseRef = useRef<SleepPhase>("awake");
+  sleepPhaseRef.current = sleepPhase;
+  const drowsyTimerRef = useRef<number | undefined>(undefined);
+  const idleSleepEnabledRef = useRef(true);
+  idleSleepEnabledRef.current = preferences.idleSleepEnabled;
+  const [dragProximity, setDragProximity] = useState(0);
+  const [volumeReactActive, setVolumeReactActive] = useState(false);
+  const volumeReactTimerRef = useRef<number | undefined>(undefined);
+  const sheenRef = useRef<HTMLDivElement>(null);
+  const [panelHovered, setPanelHovered] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
   const [demoView, setDemoView] = useState<string | null>(null);
   const [demoExpression, setDemoExpression] = useState<EyeExpression | undefined>(undefined);
@@ -800,6 +841,9 @@ export function Island() {
       window.clearTimeout(sentAutoCollapseTimerRef.current);
       window.clearInterval(phoneCountdownRef.current);
       window.clearTimeout(peekHappyTimerRef.current);
+      window.clearTimeout(pluggedInTimerRef.current);
+      window.clearTimeout(drowsyTimerRef.current);
+      window.clearTimeout(volumeReactTimerRef.current);
       if (trayRafRef.current !== undefined) cancelAnimationFrame(trayRafRef.current);
     };
   }, []);
@@ -1021,6 +1065,10 @@ export function Island() {
           ipc.getDisplayInfo().then(setDisplayInfo),
           ipc.getPreferences().then((p) => {
             const wsTool = p.workspaceTool ?? (p.showAntigravityTab ? "antigravity" : "hidden");
+            const preset =
+              p.glassPreset === "smoked" || p.glassPreset === "frosted"
+                ? p.glassPreset
+                : "clear";
             setPreferences({
               preferredBrowser: p.preferredBrowser ?? "default",
               showAntigravityTab: wsTool !== "hidden",
@@ -1030,8 +1078,30 @@ export function Island() {
               workspaceTool: wsTool,
               customToolName: p.customToolName ?? "",
               customToolTarget: p.customToolTarget ?? "",
+              glassPreset: preset,
+              blurStrength:
+                typeof p.blurStrength === "number"
+                  ? p.blurStrength
+                  : DEFAULT_VISUAL_PREFS.blurStrength,
+              glassOpacity:
+                typeof p.glassOpacity === "number"
+                  ? p.glassOpacity
+                  : DEFAULT_VISUAL_PREFS.glassOpacity,
+              cursorSheenEnabled:
+                typeof p.cursorSheenEnabled === "boolean"
+                  ? p.cursorSheenEnabled
+                  : DEFAULT_VISUAL_PREFS.cursorSheenEnabled,
+              adaptiveAlbumGlow:
+                typeof p.adaptiveAlbumGlow === "boolean"
+                  ? p.adaptiveAlbumGlow
+                  : DEFAULT_VISUAL_PREFS.adaptiveAlbumGlow,
+              idleSleepEnabled:
+                typeof p.idleSleepEnabled === "boolean"
+                  ? p.idleSleepEnabled
+                  : DEFAULT_VISUAL_PREFS.idleSleepEnabled,
             });
           }),
+          ipc.getPowerStatus().then(setPowerStatus),
           ipc.getTheme().then((t) => {
             const next: IslandTheme = t === "obsidian" ? "obsidian" : "glass";
             themeRef.current = next;
@@ -1826,14 +1896,20 @@ export function Island() {
                 : vA === "middle"
                   ? window.innerHeight / 2
                   : window.innerHeight - ISLAND_GEOMETRY.padBottom - ISLAND_GEOMETRY.panelHeight / 2;
+            const dx = lx - cardCx;
+            const dy = ly - cardCy;
+            const dist = Math.hypot(dx, dy);
+            const prox = Math.max(0, Math.min(1, 1 - dist / 260));
+            setDragProximity(prox);
             setLook({
-              x: Math.max(-1, Math.min(1, (lx - cardCx) / 240)),
-              y: Math.max(-1, Math.min(1, (ly - cardCy) / 140)),
+              x: Math.max(-1, Math.min(1, dx / 220)),
+              y: Math.max(-1, Math.min(1, dy / 130)),
             });
           } else if (payload.type === "drop") {
             window.clearTimeout(dragLeaveTimerRef.current);
             dragLeaveTimerRef.current = undefined;
             dragActiveRef.current = false;
+            setDragProximity(0);
             void ipc.setDragActive(false);
             void ipc.setPillMode("expanded");
             handleDroppedPaths(payload.paths);
@@ -1842,6 +1918,7 @@ export function Island() {
             dragLeaveTimerRef.current = window.setTimeout(() => {
               if (!dragActiveRef.current) return;
               dragActiveRef.current = false;
+              setDragProximity(0);
               void ipc.setDragActive(false);
               if (!expandedBeforeDragRef.current) {
                 setExpanded(false);
@@ -1981,6 +2058,38 @@ export function Island() {
         }),
       );
       unlisteners.push(
+        await listen<PowerStatus>("power-status-changed", (event) => {
+          const ps = event.payload;
+          setPowerStatus(ps);
+          if (ps.justPluggedIn) {
+            setPluggedInPulse(true);
+            triggerBounce();
+            triggerReaction("happy");
+            window.clearTimeout(pluggedInTimerRef.current);
+            pluggedInTimerRef.current = window.setTimeout(() => {
+              setPluggedInPulse(false);
+            }, 2200);
+          }
+        }),
+      );
+      unlisteners.push(
+        await listen<boolean>("system-idle-changed", (event) => {
+          const isIdle = event.payload;
+          window.clearTimeout(drowsyTimerRef.current);
+          if (isIdle && idleSleepEnabledRef.current) {
+            setSleepPhase("drowsy");
+            drowsyTimerRef.current = window.setTimeout(() => {
+              if (idleSleepEnabledRef.current) {
+                setSleepPhase("asleep");
+              }
+            }, 1800);
+          } else if (!isIdle && sleepPhaseRef.current !== "awake") {
+            setSleepPhase("awake");
+            setWakeKey((k) => k + 1);
+          }
+        }),
+      );
+      unlisteners.push(
         await listen("calendar-updated", () => {
           void ipc.getTodayAgenda().then((next) => {
             setAgenda(next);
@@ -2024,10 +2133,47 @@ export function Island() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [expanded, menuOpen, editingPosition, collapse]);
 
-  // Pointer tracking for eyes.
+  // Wake immediately when idle sleep is toggled off.
+  useEffect(() => {
+    if (!preferences.idleSleepEnabled && sleepPhase !== "awake") {
+      window.clearTimeout(drowsyTimerRef.current);
+      setSleepPhase("awake");
+    }
+  }, [preferences.idleSleepEnabled, sleepPhase]);
+
+  // Pure in-memory 8x8 offscreen canvas album-art accent extraction (zero disk I/O, zero APIs).
+  useEffect(() => {
+    if (
+      !preferences.adaptiveAlbumGlow ||
+      !media.thumbnailBase64 ||
+      (!media.isPlaying && !activity.isPlaying)
+    ) {
+      setAlbumAccent(null);
+      return;
+    }
+    let cancelled = false;
+    void extractAlbumAccent(media.thumbnailBase64).then((accent) => {
+      if (!cancelled) setAlbumAccent(accent);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    preferences.adaptiveAlbumGlow,
+    media.thumbnailBase64,
+    media.isPlaying,
+    activity.isPlaying,
+  ]);
+
+  // Pointer tracking for eyes + zero-re-render CSS var update for cursor-tracking rim sheen.
   const handleContainerPointerMove = (e: PointerEvent<HTMLDivElement>) => {
     const el = containerRef.current;
     if (!el) return;
+    if (sleepPhaseRef.current !== "awake") {
+      window.clearTimeout(drowsyTimerRef.current);
+      setSleepPhase("awake");
+      setWakeKey((k) => k + 1);
+    }
     const rect = el.getBoundingClientRect();
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
@@ -2035,10 +2181,15 @@ export function Island() {
       x: Math.max(-1, Math.min(1, (e.clientX - cx) / (rect.width * 0.45))),
       y: Math.max(-1, Math.min(1, (e.clientY - cy) / (rect.height * 0.55))),
     });
+    if (preferences.cursorSheenEnabled && sheenRef.current) {
+      sheenRef.current.style.setProperty("--sheen-x", `${e.clientX - rect.left}px`);
+      sheenRef.current.style.setProperty("--sheen-y", `${e.clientY - rect.top}px`);
+    }
   };
 
   const handleContainerPointerLeave = () => {
     setPillHovered(false);
+    setPanelHovered(false);
     setLook({ x: 0, y: 0 });
   };
 
@@ -2283,8 +2434,19 @@ export function Island() {
   }, []);
 
   // Audio handlers
+  const triggerVolumeReact = useCallback(() => {
+    setVolumeReactActive(true);
+    window.clearTimeout(volumeReactTimerRef.current);
+    volumeReactTimerRef.current = window.setTimeout(() => {
+      if (!volDraggingRef.current) {
+        setVolumeReactActive(false);
+      }
+    }, 1100);
+  }, []);
+
   const handleSetVolume = (percent: number) => {
     const clamped = Math.max(0, Math.min(150, Math.round(percent)));
+    triggerVolumeReact();
     setAudio((prev) => {
       const effective = clamped > 100 && !prev.boostAvailable ? 100 : clamped;
       return {
@@ -2304,6 +2466,7 @@ export function Island() {
   };
 
   const handleToggleMute = () => {
+    triggerVolumeReact();
     setAudio((prev) => ({ ...prev, muted: !prev.muted }));
     if (isTauriEnv()) {
       void ipc.toggleMute().then(setAudio);
@@ -2379,6 +2542,12 @@ export function Island() {
       workspaceTool: nextTool,
       customToolName: patch.customToolName ?? preferences.customToolName,
       customToolTarget: patch.customToolTarget ?? preferences.customToolTarget,
+      glassPreset: patch.glassPreset ?? preferences.glassPreset,
+      blurStrength: patch.blurStrength ?? preferences.blurStrength,
+      glassOpacity: patch.glassOpacity ?? preferences.glassOpacity,
+      cursorSheenEnabled: patch.cursorSheenEnabled ?? preferences.cursorSheenEnabled,
+      adaptiveAlbumGlow: patch.adaptiveAlbumGlow ?? preferences.adaptiveAlbumGlow,
+      idleSleepEnabled: patch.idleSleepEnabled ?? preferences.idleSleepEnabled,
     };
     setPreferences(merged);
     if (nextTool === "hidden" && activeSlide === "antigravity") {
@@ -2389,40 +2558,39 @@ export function Island() {
     }
 
     if (isTauriEnv() && !demoMode) {
-      const isTextOnlyEdit =
+      const isDebouncedEdit =
         "customAiName" in patch ||
         "customAiUrl" in patch ||
         "customToolName" in patch ||
-        "customToolTarget" in patch;
+        "customToolTarget" in patch ||
+        "blurStrength" in patch ||
+        "glassOpacity" in patch;
+
+      const payload = {
+        preferredBrowser: merged.preferredBrowser,
+        showAntigravityTab: merged.showAntigravityTab,
+        aiProvider: merged.aiProvider,
+        customAiName: merged.customAiName,
+        customAiUrl: merged.customAiUrl,
+        workspaceTool: merged.workspaceTool,
+        customToolName: merged.customToolName,
+        customToolTarget: merged.customToolTarget,
+        glassPreset: merged.glassPreset,
+        blurStrength: merged.blurStrength,
+        glassOpacity: merged.glassOpacity,
+        cursorSheenEnabled: merged.cursorSheenEnabled,
+        adaptiveAlbumGlow: merged.adaptiveAlbumGlow,
+        idleSleepEnabled: merged.idleSleepEnabled,
+      };
 
       window.clearTimeout(prefsSaveTimerRef.current);
-      if (isTextOnlyEdit) {
+      if (isDebouncedEdit) {
         prefsSaveTimerRef.current = window.setTimeout(() => {
-          void ipc
-            .setPreferences({
-              preferredBrowser: merged.preferredBrowser,
-              showAntigravityTab: merged.showAntigravityTab,
-              aiProvider: merged.aiProvider,
-              customAiName: merged.customAiName,
-              customAiUrl: merged.customAiUrl,
-              workspaceTool: merged.workspaceTool,
-              customToolName: merged.customToolName,
-              customToolTarget: merged.customToolTarget,
-            })
-            .catch(() => {});
-        }, 280);
+          void ipc.setPreferences(payload).catch(() => {});
+        }, 220);
       } else {
         void ipc
-          .setPreferences({
-            preferredBrowser: merged.preferredBrowser,
-            showAntigravityTab: merged.showAntigravityTab,
-            aiProvider: merged.aiProvider,
-            customAiName: merged.customAiName,
-            customAiUrl: merged.customAiUrl,
-            workspaceTool: merged.workspaceTool,
-            customToolName: merged.customToolName,
-            customToolTarget: merged.customToolTarget,
-          })
+          .setPreferences(payload)
           .then((saved) => {
             setPreferences(saved);
           })
@@ -2514,10 +2682,48 @@ export function Island() {
   );
 
   const isGlass = theme === "glass";
+  const glassSpec = GLASS_PRESETS[preferences.glassPreset] ?? GLASS_PRESETS.clear;
+  const glassFilter = `blur(${preferences.blurStrength}px) saturate(${glassSpec.saturate}%) brightness(${glassSpec.brightness})`;
+  const glassBgColor = `rgba(${glassSpec.baseRgb}, ${(preferences.glassOpacity / 100).toFixed(2)})`;
   const isAntigravityRim = antigravityRunning || activity.mode === "gemini";
 
-  const rim = rimStyleForState(isAntigravityRim, isGlass);
   const liveAudioActive = activity.audioActive || activity.isPlaying || audioPeak > 0.02;
+  const effectiveAlbumGlow =
+    preferences.adaptiveAlbumGlow &&
+    albumAccent !== null &&
+    (media.isPlaying || liveAudioActive);
+
+  const rim = rimStyleForState(isAntigravityRim, isGlass);
+  const effectiveRimBorder = pluggedInPulse
+    ? "rgba(52, 211, 153, 0.62)"
+    : isAntigravityRim
+      ? rim.border
+      : effectiveAlbumGlow && albumAccent
+        ? albumAccent.rimCss
+        : isGlass
+          ? glassSpec.rimBorder
+          : rim.border;
+  const effectiveOuterGlow = pluggedInPulse
+    ? "0 0 22px rgba(52, 211, 153, 0.34), 0 0 10px rgba(16, 185, 129, 0.22)"
+    : isAntigravityRim
+      ? rim.outerGlow
+      : effectiveAlbumGlow && albumAccent
+        ? `0 0 20px ${albumAccent.haloCss}, inset 0 0 18px ${albumAccent.haloCss}`
+        : rim.outerGlow;
+
+  const isLowBattery =
+    powerStatus.hasBattery &&
+    !powerStatus.onAc &&
+    typeof powerStatus.batteryPercent === "number" &&
+    powerStatus.batteryPercent < 20;
+  const volumeBoostActive =
+    (volDragging || volumeReactActive || volPopoverOpen) &&
+    !audio.muted &&
+    audio.volumePercent > 100 &&
+    audio.boostAvailable;
+  const volumeMutedActive =
+    (volDragging || volumeReactActive || volPopoverOpen) &&
+    (audio.muted || audio.volumePercent === 0);
 
   const targetWidth = expanded
     ? isCalendarExpanded
@@ -2537,10 +2743,10 @@ export function Island() {
     : ISLAND_GEOMETRY.pillHeight;
   const targetRadius = expanded ? 28 : 20;
 
-  // Low-tone clear color-neutral frosted glass bevel with subtle top specular cast.
+  // Low-tone frosted glass bevel with subtle top specular cast & optional charge / album glow.
   const containerShadow = isGlass
-    ? `inset 0 1px 0 rgba(255,255,255,0.08), inset 0 -1px 0 rgba(255,255,255,0.06), ${rim.outerGlow}, 0 12px 32px rgba(0,0,0,0.32), 0 3px 10px rgba(0,0,0,0.22)`
-    : `inset 0 1px 0 rgba(255,255,255,0.08), ${rim.outerGlow}, 0 16px 40px rgba(0,0,0,0.65)`;
+    ? `inset 0 1px 0 rgba(255,255,255,${preferences.glassPreset === "frosted" ? "0.16" : "0.08"}), inset 0 -1px 0 rgba(255,255,255,0.06), ${effectiveOuterGlow}, 0 12px 32px rgba(0,0,0,0.32), 0 3px 10px rgba(0,0,0,0.22)`
+    : `inset 0 1px 0 rgba(255,255,255,0.08), ${effectiveOuterGlow}, 0 16px 40px rgba(0,0,0,0.65)`;
 
   const maxVolPct = audio.boostAvailable ? 150 : 100;
   const setVolumeFromVerticalPointer = (clientY: number) => {
@@ -2631,7 +2837,7 @@ export function Island() {
     height: ISLAND_GEOMETRY.windowHeight,
     maxWidth: "none",
     objectFit: "fill",
-    filter: "blur(10px) saturate(145%) brightness(0.84)",
+    filter: glassFilter,
     pointerEvents: "none",
   };
 
@@ -2656,7 +2862,7 @@ export function Island() {
     height: ISLAND_GEOMETRY.pillBackdropStripHeight,
     maxWidth: "none",
     objectFit: "cover",
-    filter: "blur(10px) saturate(145%) brightness(0.84)",
+    filter: glassFilter,
     pointerEvents: "none",
   };
 
@@ -2730,9 +2936,9 @@ export function Island() {
                 ...volVertStyle,
                 width: VOL_POPOVER_WIDTH,
                 height: VOL_POPOVER_HEIGHT,
-                border: `1px solid ${rim.border}`,
+                border: `1px solid ${effectiveRimBorder}`,
                 backgroundColor: isGlass
-                  ? "rgba(24, 26, 30, 0.36)"
+                  ? glassBgColor
                   : "rgba(9, 10, 12, 0.92)",
                 boxShadow: containerShadow,
                 zIndex: 40,
@@ -2767,7 +2973,7 @@ export function Island() {
                     width: "100%",
                     height: "100%",
                     objectFit: "cover",
-                    filter: "blur(10px) saturate(145%) brightness(0.84)",
+                    filter: glassFilter,
                     transform: "scale(1.16)",
                     pointerEvents: "none",
                   }}
@@ -2778,8 +2984,7 @@ export function Island() {
                 <div
                   className="pointer-events-none absolute inset-0"
                   style={{
-                    background:
-                      "linear-gradient(180deg, rgba(255,255,255,0.12) 0%, rgba(255,255,255,0.03) 45%, rgba(16,18,22,0.16) 100%)",
+                    background: glassSpec.washGradient,
                   }}
                 />
               )}
@@ -2895,16 +3100,27 @@ export function Island() {
           whileTap={
             !expanded
               ? {
-                  scale: 0.97,
+                  scale: 0.975,
                   transition: SPRING_HOVER,
                 }
               : undefined
           }
           transition={SPRING_MORPH}
-          onMouseEnter={() => {
+          onPointerEnter={(e) => {
+            setPanelHovered(true);
             if (!expanded) {
               setPillHovered(true);
               if (isTauriEnv()) void ipc.setMemoryUsageLow(false);
+            }
+            const el = containerRef.current;
+            if (el && preferences.cursorSheenEnabled) {
+              const rect = el.getBoundingClientRect();
+              requestAnimationFrame(() => {
+                if (sheenRef.current) {
+                  sheenRef.current.style.setProperty("--sheen-x", `${e.clientX - rect.left}px`);
+                  sheenRef.current.style.setProperty("--sheen-y", `${e.clientY - rect.top}px`);
+                }
+              });
             }
           }}
           onPointerMove={handleContainerPointerMove}
@@ -2912,16 +3128,16 @@ export function Island() {
           style={{
             position: "absolute",
             ...containerPosStyle,
-            border: `1px solid ${rim.border}`,
+            border: `1px solid ${effectiveRimBorder}`,
             boxShadow: containerShadow,
             backgroundColor: isGlass
-              ? "rgba(24, 26, 30, 0.34)"
+              ? glassBgColor
               : "rgba(9, 10, 12, 0.92)",
-            transition: "border-color 280ms ease, box-shadow 280ms ease",
+            transition: "border-color 280ms ease, box-shadow 280ms ease, background-color 240ms ease",
           }}
           className="relative overflow-hidden"
         >
-          {/* ================= FINISH 1: PURE CLEAR COLOR-NEUTRAL FROSTED GLASS ================= */}
+          {/* ================= FINISH 1: FROSTED GLASS PRESETS ================= */}
           {isGlass && (
             <>
               {/* Fixed-coordinate frosted backdrop: reveals/masks continuously as the pill stretches
@@ -2944,12 +3160,12 @@ export function Island() {
                 />
               ) : null}
 
-              {/* Subtle neutral glass frost wash (zero purple tint, zero dark center cloud) */}
+              {/* Preset-tuned neutral/smoked/frosted glass wash */}
               <div
                 className="pointer-events-none absolute inset-0"
                 style={{
-                  background:
-                    "linear-gradient(180deg, rgba(255,255,255,0.12) 0%, rgba(255,255,255,0.03) 38%, rgba(16,18,22,0.16) 100%)",
+                  background: glassSpec.washGradient,
+                  transition: "background 260ms ease",
                 }}
               />
 
@@ -2959,7 +3175,7 @@ export function Island() {
                 style={{
                   backgroundImage: NOISE_SVG_DATA_URL,
                   backgroundSize: "120px 120px",
-                  opacity: 0.022,
+                  opacity: preferences.glassPreset === "frosted" ? 0.036 : 0.022,
                 }}
               />
 
@@ -2967,12 +3183,50 @@ export function Island() {
               <div
                 className="pointer-events-none absolute inset-x-5 top-0 h-[1px]"
                 style={{
-                  background: isAntigravityRim
-                    ? "linear-gradient(90deg, transparent 0%, rgba(96,165,250,0.34) 28%, rgba(167,139,250,0.34) 50%, rgba(244,114,182,0.30) 72%, rgba(56,189,248,0.30) 88%, transparent 100%)"
-                    : "linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.22) 50%, transparent 100%)",
+                  background: pluggedInPulse
+                    ? "linear-gradient(90deg, transparent 0%, rgba(52,211,153,0.65) 50%, transparent 100%)"
+                    : isAntigravityRim
+                      ? "linear-gradient(90deg, transparent 0%, rgba(96,165,250,0.34) 28%, rgba(167,139,250,0.34) 50%, rgba(244,114,182,0.30) 72%, rgba(56,189,248,0.30) 88%, transparent 100%)"
+                      : glassSpec.topHighlight,
                 }}
               />
             </>
+          )}
+
+          {/* Cursor-Tracking Specular Rim Sheen (mounted ONLY while hovered; zero idle layers/work) */}
+          {preferences.cursorSheenEnabled && (panelHovered || pillHovered) && (
+            <div
+              ref={sheenRef}
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-20"
+              style={{
+                borderRadius: targetRadius,
+                padding: 1,
+                background:
+                  "radial-gradient(125px circle at var(--sheen-x, 50%) var(--sheen-y, 50%), rgba(255,255,255,0.62) 0%, rgba(255,255,255,0.14) 38%, transparent 72%)",
+                WebkitMask:
+                  "linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)",
+                WebkitMaskComposite: "xor",
+                maskComposite: "exclude",
+              }}
+            />
+          )}
+
+          {/* Whisper-thin inner rim sheen tinted to album art while music plays */}
+          {effectiveAlbumGlow && albumAccent && !isAntigravityRim && !pluggedInPulse && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-10 transition-opacity duration-500"
+              style={{
+                borderRadius: targetRadius,
+                padding: 1,
+                background: `linear-gradient(135deg, ${albumAccent.rimCss} 0%, transparent 45%, ${albumAccent.haloCss} 100%)`,
+                WebkitMask:
+                  "linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)",
+                WebkitMaskComposite: "xor",
+                maskComposite: "exclude",
+              }}
+            />
           )}
 
           {/* Subtle, low-tone Gemini rainbow edge shine when Gemini / Antigravity is active */}
@@ -3033,6 +3287,16 @@ export function Island() {
                     transition={SPRING_MORPH}
                     className="pointer-events-none absolute inset-y-0 left-0 flex items-center justify-center"
                   >
+                    {effectiveAlbumGlow && albumAccent && (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute -inset-3 rounded-full"
+                        style={{
+                          background: `radial-gradient(circle, ${albumAccent.haloCss} 0%, transparent 70%)`,
+                          filter: "blur(6px)",
+                        }}
+                      />
+                    )}
                     <CompanionEyes
                       variant={showActiveCapsule ? "active" : "idle"}
                       hovered={pillHovered}
@@ -3044,16 +3308,17 @@ export function Island() {
                         !isReminderPeek &&
                         (displayedActivity.mode === "media" || liveAudioActive)
                       }
+                      volumeBoostActive={volumeBoostActive}
+                      volumeMutedActive={volumeMutedActive}
                       focused={focus.lockedIn && !focus.paused}
                       thinking={antigravityRunning && !isReminderPeek}
                       nudgeCue={focus.activeNudge !== null}
-                      expressionOverride={
-                        peekHappyHold
-                          ? "happy"
-                          : isReminderPeek
-                            ? "curious"
-                            : undefined
-                      }
+                      reminderPeek={isReminderPeek}
+                      pluggedInPulse={pluggedInPulse}
+                      lowBattery={isLowBattery}
+                      sleepPhase={sleepPhase}
+                      wakeKey={wakeKey}
+                      expressionOverride={peekHappyHold ? "happy" : undefined}
                       disableBlink={peekHappyHold}
                       reaction={reaction}
                     />
@@ -3452,8 +3717,8 @@ export function Island() {
                               }}
                               className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[11.5px] font-medium text-white/90 transition-colors hover:bg-white/12"
                             >
-                              <Move className="h-3.5 w-3.5 text-white/70" />
-                              Position Calibrator
+                              <Settings className="h-3.5 w-3.5 text-white/70" />
+                              Settings
                             </button>
                             <button
                               type="button"
@@ -3557,9 +3822,19 @@ export function Island() {
                             offsets={offsets}
                             displayInfo={displayInfo}
                             preferences={preferences}
+                            theme={theme}
+                            audio={audio}
+                            agenda={agenda}
+                            weatherConfig={weatherConfig}
+                            demoMode={demoMode}
                             onChangeOffsets={handleOffsetChange}
                             onChangePreferences={handlePreferencesChange}
-                            onReset={handleOffsetReset}
+                            onToggleWeatherUnit={(u) => void handleToggleWeatherUnit(u)}
+                            onOpenCalendar={() => goToSlide("calendar")}
+                            onReconnectGoogleForGmail={handleReconnectGoogleForGmail}
+                            onOpenExternal={handleOpenExternal}
+                            onToggleTheme={toggleTheme}
+                            onResetOffsets={handleOffsetReset}
                             onDone={() => setEditingPosition(false)}
                             onReplayOnboarding={handleReplayOnboarding}
                           />
@@ -3590,6 +3865,13 @@ export function Island() {
                               expressionOverride={demoExpression}
                               disableBlink={Boolean(demoExpression)}
                               bounceKey={bounceKey}
+                              albumAccent={effectiveAlbumGlow ? albumAccent : null}
+                              volumeBoostActive={volumeBoostActive}
+                              volumeMutedActive={volumeMutedActive}
+                              pluggedInPulse={pluggedInPulse}
+                              lowBattery={isLowBattery}
+                              sleepPhase={sleepPhase}
+                              wakeKey={wakeKey}
                               onLaunchAi={() => void handleAiLaunch()}
                               onJumpToAntigravity={() => goToSlide("antigravity")}
                               onJumpToMusic={() => goToSlide("music")}
@@ -3651,9 +3933,9 @@ export function Island() {
                               initialShowSummary={demoView === "lockin-summary"}
                               onWaterLogged={handleTaskCompleted}
                               onLockInStart={triggerBounce}
-                              onLockInEnd={(saved) => {
+                              onLockInEnd={() => {
                                 triggerBounce();
-                                if (saved) triggerReaction("happy");
+                                triggerReaction("happy");
                               }}
                             />
                           )}
@@ -3669,6 +3951,7 @@ export function Island() {
                             <TraySlide
                               stage={trayStage}
                               dragFileCount={dragFileCount}
+                              dragProximity={dragProximity}
                               stagedFiles={stagedFiles}
                               keptFiles={keptFiles}
                               progressPercent={trayProgressPct}

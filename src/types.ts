@@ -35,6 +35,77 @@ export type AccentKind = "idle" | "gemini" | "spotify" | "youtube" | "audio";
 
 export type IslandTheme = "glass" | "obsidian";
 
+export type GlassPreset = "clear" | "smoked" | "frosted";
+
+export interface GlassPresetSpec {
+  id: GlassPreset;
+  label: string;
+  tagline: string;
+  defaultBlur: number;
+  defaultOpacity: number;
+  baseRgb: string;
+  washGradient: string;
+  rimBorder: string;
+  topHighlight: string;
+  saturate: number;
+  brightness: number;
+}
+
+export const GLASS_PRESETS: Record<GlassPreset, GlassPresetSpec> = {
+  clear: {
+    id: "clear",
+    label: "Clear Crystal",
+    tagline: "Pure neutral frost",
+    defaultBlur: 10,
+    defaultOpacity: 34,
+    baseRgb: "24, 26, 30",
+    washGradient:
+      "linear-gradient(180deg, rgba(255,255,255,0.12) 0%, rgba(255,255,255,0.03) 38%, rgba(16,18,22,0.16) 100%)",
+    rimBorder: "rgba(255, 255, 255, 0.22)",
+    topHighlight:
+      "linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.22) 50%, transparent 100%)",
+    saturate: 145,
+    brightness: 0.84,
+  },
+  smoked: {
+    id: "smoked",
+    label: "Smoked Glass",
+    tagline: "High-contrast dark tint",
+    defaultBlur: 14,
+    defaultOpacity: 56,
+    baseRgb: "11, 12, 16",
+    washGradient:
+      "linear-gradient(180deg, rgba(255,255,255,0.07) 0%, rgba(10,11,15,0.24) 44%, rgba(6,7,10,0.42) 100%)",
+    rimBorder: "rgba(255, 255, 255, 0.16)",
+    topHighlight:
+      "linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.16) 50%, transparent 100%)",
+    saturate: 125,
+    brightness: 0.72,
+  },
+  frosted: {
+    id: "frosted",
+    label: "Frosted Ice",
+    tagline: "Velvety heavy frost",
+    defaultBlur: 22,
+    defaultOpacity: 30,
+    baseRgb: "28, 32, 38",
+    washGradient:
+      "linear-gradient(180deg, rgba(255,255,255,0.20) 0%, rgba(235,244,255,0.08) 42%, rgba(20,24,30,0.18) 100%)",
+    rimBorder: "rgba(255, 255, 255, 0.34)",
+    topHighlight:
+      "linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.42) 50%, transparent 100%)",
+    saturate: 155,
+    brightness: 0.90,
+  },
+};
+
+export interface PowerStatus {
+  onAc: boolean;
+  batteryPercent: number | null;
+  hasBattery: boolean;
+  justPluggedIn: boolean;
+}
+
 export type SlideId =
   | "home"
   | "antigravity"
@@ -268,7 +339,22 @@ export interface AppPreferences {
   workspaceTool: WorkspaceToolId;
   customToolName: string;
   customToolTarget: string;
+  glassPreset: GlassPreset;
+  blurStrength: number;
+  glassOpacity: number;
+  cursorSheenEnabled: boolean;
+  adaptiveAlbumGlow: boolean;
+  idleSleepEnabled: boolean;
 }
+
+export const DEFAULT_VISUAL_PREFS = {
+  glassPreset: "clear" as GlassPreset,
+  blurStrength: 10,
+  glassOpacity: 34,
+  cursorSheenEnabled: true,
+  adaptiveAlbumGlow: true,
+  idleSleepEnabled: true,
+} as const;
 
 export interface LaunchResult {
   action: "focused" | "launched";
