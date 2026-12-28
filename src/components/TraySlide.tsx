@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { AnimatePresence, motion, useAnimationControls } from "framer-motion";
 import {
   Archive,
+  ArrowLeft,
   Check,
-  ChevronDown,
   Clipboard,
   Crop,
   Download,
@@ -773,213 +773,295 @@ export function TraySlide({
         {/* ================= STAGE 4: READY & ACTION VIEW ================= */}
         {stage === "ready" && (
           <motion.div
-            key="tray-ready"
+            key={toolsOpen ? "tray-ready-convert" : "tray-ready"}
             initial={{ opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.28, ease: SMOOTH_EASE }}
-            className={`flex h-full w-full flex-col justify-center px-4 pb-1.5 ${
-              toolsOpen ? "gap-2.5" : "gap-0"
-            }`}
+            transition={{ duration: 0.24, ease: SMOOTH_EASE }}
+            className="flex h-full w-full flex-col justify-center"
           >
-            <div
-              className={`flex w-full items-center justify-center ${
-                toolsOpen ? "gap-4" : "gap-6 px-2"
-              }`}
-            >
-              <motion.div
-                layout
-                transition={SPRING_POP}
-                className={toolsOpen ? "scale-[0.76]" : "scale-100"}
-                style={{ transformOrigin: "center center" }}
-              >
-                <ReadyOrb
-                  look={look}
-                  expression={convertBanner || snipBanner ? "happy" : "wake"}
-                />
-              </motion.div>
-
-              <div className="flex min-w-0 max-w-[398px] flex-1 flex-col">
-                <div
-                  title={stagedFiles.map((f) => f.name).join(", ")}
-                  className="truncate text-[16.5px] font-semibold leading-tight tracking-[-0.025em] text-white/96"
-                >
-                  {stagedLabel} {isPlural ? "are" : "is"} ready.
-                </div>
-
-                {convertBanner ? (
-                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                    <span className="inline-flex max-w-full items-center gap-1 rounded-full border border-emerald-400/24 bg-emerald-400/[0.10] px-2 py-0.5 text-[10.5px] font-medium text-emerald-100/95">
-                      <Check className="h-2.5 w-2.5 shrink-0 stroke-[3]" />
-                      <span className="truncate tabular-nums">
-                        {formatSavingsPill(convertBanner)}
-                      </span>
-                    </span>
-                    <button
+            {toolsOpen ? (
+              /* Spacious dedicated Convert / Compress subview */
+              <div className="flex h-full w-full flex-col px-2 pb-1 pt-0.5">
+                {/* Clean top header with Back button + loaded file metadata */}
+                <div className="flex items-center justify-between gap-2.5 border-b border-white/[0.09] pb-2.5">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <motion.button
                       type="button"
-                      onClick={() => onSaveToDesktop(convertBanner.outputPath)}
+                      whileHover={{ scale: 1.03 }}
+                      whileTap={{ scale: 0.96 }}
+                      transition={SPRING_BTN}
+                      onClick={() => setToolsOpen(false)}
                       data-no-swipe="true"
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-white/[0.14] bg-white/[0.08] px-2 py-0.5 text-[10px] font-medium text-white/85 transition-colors hover:bg-white/[0.16] hover:text-white"
+                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-white/[0.14] bg-white/[0.08] px-2.5 py-1 text-[11px] font-semibold text-white/90 transition-colors hover:bg-white/[0.16] hover:text-white"
                     >
-                      <Download className="h-2.5 w-2.5" />
-                      {convertBanner.savedToDesktop ? "Saved ✓" : "Desktop"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onRevealKeptFile(convertBanner.outputPath)}
-                      data-no-swipe="true"
-                      title="Show in Folder"
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-white/[0.12] bg-white/[0.06] px-2 py-0.5 text-[10px] font-medium text-white/75 transition-colors hover:bg-white/[0.14] hover:text-white"
-                    >
-                      <FolderOpen className="h-2.5 w-2.5" />
-                      Folder
-                    </button>
-                  </div>
-                ) : snipBanner ? (
-                  <div className="mt-1 flex items-center gap-1.5 text-[11.5px] font-medium text-emerald-200/88">
-                    <Check className="h-3 w-3 shrink-0 stroke-[2.8]" />
-                    <span className="truncate tabular-nums">{snipBanner}</span>
-                  </div>
-                ) : (
-                  <div className="mt-1 flex items-center gap-1.5 text-[12px] font-medium text-white/56">
-                    <span>What do you want to do with {isPlural ? "them" : "it"}?</span>
-                    {totalBytes > 0 && (
-                      <span className="tabular-nums text-white/38">
-                        · {formatBytes(totalBytes)}
+                      <ArrowLeft className="h-3 w-3" />
+                      Back
+                    </motion.button>
+                    <div className="flex min-w-0 items-baseline gap-2">
+                      <span
+                        title={stagedFiles.map((f) => f.name).join(", ")}
+                        className="truncate text-[13.5px] font-semibold tracking-[-0.015em] text-white/95"
+                      >
+                        {stagedLabel}
                       </span>
-                    )}
+                      {totalBytes > 0 && (
+                        <span className="tabular-nums shrink-0 text-[11px] font-medium text-white/46">
+                          {formatBytes(totalBytes)}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                )}
 
-                <div className={`${toolsOpen ? "mt-2.5" : "mt-3.5"} flex flex-wrap items-center gap-1.5`}>
-                  <motion.button
+                  <button
                     type="button"
-                    whileHover={{ scale: 1.025, y: -1 }}
-                    whileTap={{ scale: 0.97 }}
-                    transition={SPRING_BTN}
-                    onClick={() => onMailInBrave(stagedFiles)}
-                    title={browserLabel ? `Mail in ${browserLabel}` : "Mail in Gmail"}
-                    data-no-swipe="true"
-                    className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-[12px] font-semibold tracking-[-0.015em] text-[#0c0d10] shadow-[0_6px_20px_rgba(0,0,0,0.28)] transition-colors hover:bg-white/92"
-                  >
-                    <Mail className="h-3.5 w-3.5 stroke-[2.2]" />
-                    Mail
-                  </motion.button>
-
-                  <motion.button
-                    type="button"
-                    whileHover={{ scale: 1.025, y: -1 }}
-                    whileTap={{ scale: 0.97 }}
-                    transition={SPRING_BTN}
-                    onClick={() => onSendToPhone(stagedFiles)}
-                    data-no-swipe="true"
-                    className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-white/[0.18] bg-white/[0.11] px-3 py-1.5 text-[12px] font-semibold tracking-[-0.01em] text-white/95 shadow-[0_4px_14px_rgba(0,0,0,0.18)] transition-colors hover:bg-white/[0.18] hover:text-white"
-                  >
-                    <Smartphone className="h-3.5 w-3.5 stroke-[2.1]" />
-                    Send to Phone
-                  </motion.button>
-
-                  <motion.button
-                    type="button"
-                    whileHover={{ scale: 1.025, y: -1 }}
-                    whileTap={{ scale: 0.97 }}
-                    transition={SPRING_BTN}
-                    onClick={onKeepStaged}
-                    data-no-swipe="true"
-                    className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-white/[0.12] bg-white/[0.06] px-2.5 py-1.5 text-[11.5px] font-medium tracking-[-0.01em] text-white/82 transition-colors hover:bg-white/[0.14] hover:text-white"
-                  >
-                    Keep
-                  </motion.button>
-
-                  <motion.button
-                    type="button"
-                    whileHover={{ scale: 1.06 }}
-                    whileTap={{ scale: 0.92 }}
-                    transition={SPRING_BTN}
                     onClick={onDismissStaged}
                     data-no-swipe="true"
                     aria-label="Dismiss"
                     title="Dismiss"
-                    className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/46 transition-colors hover:bg-white/[0.10] hover:text-white/88"
+                    className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/46 transition-colors hover:bg-white/[0.10] hover:text-white/88"
                   >
                     <X className="h-3.5 w-3.5" />
-                  </motion.button>
-                </div>
-
-                {/* Sleek Convert / Compress toggle row */}
-                <div className="mt-2 flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setToolsOpen((v) => !v)}
-                    data-no-swipe="true"
-                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10.5px] font-medium transition-colors ${
-                      toolsOpen
-                        ? "border-emerald-300/35 bg-emerald-400/[0.14] text-emerald-100"
-                        : "border-white/[0.12] bg-white/[0.06] text-white/76 hover:bg-white/[0.13] hover:text-white"
-                    }`}
-                  >
-                    <SlidersHorizontal className="h-2.5 w-2.5" />
-                    Convert / Compress
-                    <ChevronDown
-                      className={`h-3 w-3 transition-transform duration-200 ${
-                        toolsOpen ? "rotate-180" : ""
-                      }`}
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onSnip}
-                    data-no-swipe="true"
-                    title="Take a new screenshot snip"
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-white/[0.10] bg-white/[0.04] px-2 py-1 text-[10.5px] font-medium text-white/62 transition-colors hover:bg-white/[0.12] hover:text-white"
-                  >
-                    <Crop className="h-2.5 w-2.5" />
-                    Snip
                   </button>
                 </div>
-              </div>
-            </div>
 
-            {/* Expandable inline context-aware conversion & compression chips */}
-            <AnimatePresence initial={false}>
-              {toolsOpen && (
-                <motion.div
-                  key="tray-convert-drawer"
-                  initial={{ opacity: 0, height: 0, y: -4 }}
-                  animate={{ opacity: 1, height: "auto", y: 0 }}
-                  exit={{ opacity: 0, height: 0, y: -4 }}
-                  transition={{ duration: 0.22, ease: SMOOTH_EASE }}
-                  className="overflow-hidden"
-                >
-                  <div className="flex flex-col gap-1.5 rounded-2xl border border-white/[0.10] bg-white/[0.05] px-3 py-2">
-                    {convertGroups.map((group) => (
-                      <div key={group.title} className="flex flex-wrap items-center gap-1.5">
-                        <span className="w-[54px] shrink-0 text-[9.5px] font-semibold uppercase tracking-[0.04em] text-white/44">
-                          {group.title}
-                        </span>
+                {/* Grouped conversion / compression / archive options with generous breathing room */}
+                <div className="flex flex-1 flex-col justify-center gap-2.5 py-2">
+                  {convertGroups.map((group) => (
+                    <div key={group.title} className="flex items-center gap-3">
+                      <span className="w-[68px] shrink-0 text-[10px] font-semibold uppercase tracking-[0.06em] text-white/48">
+                        {group.title}
+                      </span>
+                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
                         {group.items.map((item) => (
                           <motion.button
                             key={item.action}
                             type="button"
-                            whileHover={{ scale: 1.03 }}
+                            whileHover={{ scale: 1.03, y: -0.5 }}
                             whileTap={{ scale: 0.96 }}
                             transition={SPRING_BTN}
                             onClick={() =>
                               onConvertFiles(stagedFiles, item.action, item.progressLabel)
                             }
                             data-no-swipe="true"
-                            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-white/[0.14] bg-white/[0.08] px-2.5 py-0.5 text-[10.5px] font-medium text-white/90 transition-colors hover:border-white/[0.28] hover:bg-white/[0.18] hover:text-white"
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/[0.16] bg-white/[0.09] px-3 py-1.5 text-[11.5px] font-medium text-white/94 shadow-[0_2px_8px_rgba(0,0,0,0.16)] transition-colors hover:border-white/[0.32] hover:bg-white/[0.20] hover:text-white"
                           >
-                            {item.action === "zip" && <Archive className="h-2.5 w-2.5 opacity-75" />}
+                            {item.action === "zip" && (
+                              <Archive className="h-3 w-3 opacity-80" />
+                            )}
                             {item.label}
                           </motion.button>
                         ))}
                       </div>
-                    ))}
+                    </div>
+                  ))}
+                </div>
+
+                {/* Footer bar: quick Mail / Send to Phone / Desktop / Folder */}
+                <div className="flex items-center justify-between gap-2 border-t border-white/[0.08] pt-2">
+                  {convertBanner ? (
+                    <span className="inline-flex min-w-0 items-center gap-1 text-[10.5px] font-medium text-emerald-200/92">
+                      <Check className="h-3 w-3 shrink-0 stroke-[2.8]" />
+                      <span className="truncate tabular-nums">
+                        {formatSavingsPill(convertBanner)}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="text-[10.5px] font-medium text-white/44">
+                      100% offline · Original file is never modified
+                    </span>
+                  )}
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {convertBanner && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onSaveToDesktop(convertBanner.outputPath)}
+                          data-no-swipe="true"
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-white/[0.14] bg-white/[0.08] px-2.5 py-1 text-[10.5px] font-medium text-white/86 transition-colors hover:bg-white/[0.16] hover:text-white"
+                        >
+                          <Download className="h-2.5 w-2.5" />
+                          {convertBanner.savedToDesktop ? "Saved ✓" : "Desktop"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRevealKeptFile(convertBanner.outputPath)}
+                          data-no-swipe="true"
+                          title="Show in Folder"
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-white/[0.12] bg-white/[0.06] px-2 py-1 text-[10.5px] font-medium text-white/78 transition-colors hover:bg-white/[0.14] hover:text-white"
+                        >
+                          <FolderOpen className="h-2.5 w-2.5" />
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onSendToPhone(stagedFiles)}
+                      data-no-swipe="true"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-white/[0.16] bg-white/[0.09] px-2.5 py-1 text-[10.5px] font-medium text-white/88 transition-colors hover:bg-white/[0.18] hover:text-white"
+                    >
+                      <Smartphone className="h-2.5 w-2.5" />
+                      Phone
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onMailInBrave(stagedFiles)}
+                      data-no-swipe="true"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-white px-2.5 py-1 text-[10.5px] font-semibold text-[#0c0d10] transition-colors hover:bg-white/92"
+                    >
+                      <Mail className="h-2.5 w-2.5" />
+                      Mail
+                    </button>
                   </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
+                </div>
+              </div>
+            ) : (
+              /* Calm primary Ready view with orb + Mail / Send to Phone / Keep + Convert / Snip */
+              <div className="flex h-full w-full items-center justify-center gap-6 px-5 pb-1.5">
+                <ReadyOrb
+                  look={look}
+                  expression={convertBanner || snipBanner ? "happy" : "wake"}
+                />
+
+                <div className="flex min-w-0 max-w-[382px] flex-1 flex-col">
+                  <div
+                    title={stagedFiles.map((f) => f.name).join(", ")}
+                    className="truncate text-[17px] font-semibold leading-tight tracking-[-0.025em] text-white/96"
+                  >
+                    {stagedLabel} {isPlural ? "are" : "is"} ready.
+                  </div>
+
+                  {convertBanner ? (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                      <span className="inline-flex max-w-full items-center gap-1 rounded-full border border-emerald-400/24 bg-emerald-400/[0.10] px-2 py-0.5 text-[10.5px] font-medium text-emerald-100/95">
+                        <Check className="h-2.5 w-2.5 shrink-0 stroke-[3]" />
+                        <span className="truncate tabular-nums">
+                          {formatSavingsPill(convertBanner)}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onSaveToDesktop(convertBanner.outputPath)}
+                        data-no-swipe="true"
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-white/[0.14] bg-white/[0.08] px-2 py-0.5 text-[10px] font-medium text-white/85 transition-colors hover:bg-white/[0.16] hover:text-white"
+                      >
+                        <Download className="h-2.5 w-2.5" />
+                        {convertBanner.savedToDesktop ? "Saved ✓" : "Desktop"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRevealKeptFile(convertBanner.outputPath)}
+                        data-no-swipe="true"
+                        title="Show in Folder"
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-white/[0.12] bg-white/[0.06] px-2 py-0.5 text-[10px] font-medium text-white/75 transition-colors hover:bg-white/[0.14] hover:text-white"
+                      >
+                        <FolderOpen className="h-2.5 w-2.5" />
+                        Folder
+                      </button>
+                    </div>
+                  ) : snipBanner ? (
+                    <div className="mt-1 flex items-center gap-1.5 text-[11.5px] font-medium text-emerald-200/88">
+                      <Check className="h-3 w-3 shrink-0 stroke-[2.8]" />
+                      <span className="truncate tabular-nums">{snipBanner}</span>
+                    </div>
+                  ) : (
+                    <div className="mt-1 flex items-center gap-1.5 text-[12px] font-medium text-white/56">
+                      <span>What do you want to do with {isPlural ? "them" : "it"}?</span>
+                      {totalBytes > 0 && (
+                        <span className="tabular-nums text-white/38">
+                          · {formatBytes(totalBytes)}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="mt-3.5 flex items-center gap-1.5">
+                    <motion.button
+                      type="button"
+                      whileHover={{ scale: 1.025, y: -1 }}
+                      whileTap={{ scale: 0.97 }}
+                      transition={SPRING_BTN}
+                      onClick={() => onMailInBrave(stagedFiles)}
+                      title={browserLabel ? `Mail in ${browserLabel}` : "Mail in Gmail"}
+                      data-no-swipe="true"
+                      className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-[12px] font-semibold tracking-[-0.015em] text-[#0c0d10] shadow-[0_6px_20px_rgba(0,0,0,0.28)] transition-colors hover:bg-white/92"
+                    >
+                      <Mail className="h-3.5 w-3.5 stroke-[2.2]" />
+                      Mail
+                    </motion.button>
+
+                    <motion.button
+                      type="button"
+                      whileHover={{ scale: 1.025, y: -1 }}
+                      whileTap={{ scale: 0.97 }}
+                      transition={SPRING_BTN}
+                      onClick={() => onSendToPhone(stagedFiles)}
+                      data-no-swipe="true"
+                      className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-white/[0.18] bg-white/[0.11] px-3 py-1.5 text-[12px] font-semibold tracking-[-0.01em] text-white/95 shadow-[0_4px_14px_rgba(0,0,0,0.18)] transition-colors hover:bg-white/[0.18] hover:text-white"
+                    >
+                      <Smartphone className="h-3.5 w-3.5 stroke-[2.1]" />
+                      Send to Phone
+                    </motion.button>
+
+                    <motion.button
+                      type="button"
+                      whileHover={{ scale: 1.025, y: -1 }}
+                      whileTap={{ scale: 0.97 }}
+                      transition={SPRING_BTN}
+                      onClick={onKeepStaged}
+                      data-no-swipe="true"
+                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-white/[0.12] bg-white/[0.06] px-2.5 py-1.5 text-[11.5px] font-medium tracking-[-0.01em] text-white/82 transition-colors hover:bg-white/[0.14] hover:text-white"
+                    >
+                      Keep
+                    </motion.button>
+
+                    <motion.button
+                      type="button"
+                      whileHover={{ scale: 1.06 }}
+                      whileTap={{ scale: 0.92 }}
+                      transition={SPRING_BTN}
+                      onClick={onDismissStaged}
+                      data-no-swipe="true"
+                      aria-label="Dismiss"
+                      title="Dismiss"
+                      className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/46 transition-colors hover:bg-white/[0.10] hover:text-white/88"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </motion.button>
+                  </div>
+
+                  {/* Secondary offline power tools row */}
+                  <div className="mt-2.5 flex items-center gap-2">
+                    <motion.button
+                      type="button"
+                      whileHover={{ scale: 1.025 }}
+                      whileTap={{ scale: 0.96 }}
+                      transition={SPRING_BTN}
+                      onClick={() => setToolsOpen(true)}
+                      data-no-swipe="true"
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/[0.14] bg-white/[0.07] px-2.5 py-1 text-[11px] font-medium text-white/84 transition-colors hover:border-emerald-300/35 hover:bg-emerald-400/[0.14] hover:text-emerald-100"
+                    >
+                      <SlidersHorizontal className="h-3 w-3" />
+                      Convert / Compress
+                    </motion.button>
+                    <motion.button
+                      type="button"
+                      whileHover={{ scale: 1.025 }}
+                      whileTap={{ scale: 0.96 }}
+                      transition={SPRING_BTN}
+                      onClick={onSnip}
+                      data-no-swipe="true"
+                      title="Take a new screenshot snip"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-white/[0.10] bg-white/[0.04] px-2.5 py-1 text-[11px] font-medium text-white/64 transition-colors hover:bg-white/[0.12] hover:text-white"
+                    >
+                      <Crop className="h-3 w-3" />
+                      Snip
+                    </motion.button>
+                  </div>
+                </div>
+              </div>
+            )}
           </motion.div>
         )}
 
