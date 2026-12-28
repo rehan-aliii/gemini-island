@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   ArrowLeft,
@@ -107,6 +107,8 @@ export function FocusSlide({
 
   // Celebratory happy blink (^ ^) briefly after finishing a Lock-In session
   const [celebrating, setCelebrating] = useState(false);
+  const celebrateTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(celebrateTimerRef.current), []);
 
   const visibleClasses = classes.filter((c) => !c.hidden);
 
@@ -409,7 +411,11 @@ export function FocusSlide({
                 onClick={() => {
                   const res = endLockIn();
                   setCelebrating(true);
-                  window.setTimeout(() => setCelebrating(false), 1800);
+                  window.clearTimeout(celebrateTimerRef.current);
+                  celebrateTimerRef.current = window.setTimeout(() => {
+                    celebrateTimerRef.current = undefined;
+                    setCelebrating(false);
+                  }, 1800);
                   onLockInEnd?.(res.saved);
                 }}
                 title="End Session & Pour Sand"

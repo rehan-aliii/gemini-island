@@ -40,7 +40,7 @@ export function buildDemoAgenda(): CalendarAgenda {
     authError: null,
     syncError: null,
     savedClientId: null,
-    savedClientSecret: null,
+    hasSavedClientSecret: false,
     nextEventLabel: "Thermodynamics II · 10:00 AM",
     todayDate: today,
     weekStart: wk,

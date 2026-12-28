@@ -137,11 +137,8 @@ fn save_kept_raw(items: &[TrayFileItem]) {
     let Some(path) = tray_storage_path() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     if let Ok(json) = serde_json::to_string_pretty(items) {
-        let _ = fs::write(path, json);
+        let _ = crate::window::write_atomic(&path, json.as_bytes());
     }
 }
 
@@ -445,9 +442,13 @@ fn shell_open_target(target: &str) -> Result<(), String> {
 
 pub(crate) fn open_url_in_preferred_browser(url: &str, pref: &str) -> Result<(bool, String), String> {
     let trimmed = url.trim();
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return Err("Invalid URL.".into());
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
         return Err("Only http/https URLs can be opened.".into());
     }
+    let trimmed = parsed.as_str();
 
     #[cfg(target_os = "windows")]
     {
@@ -516,6 +517,9 @@ pub fn clear_tray_files() -> Vec<TrayFileItem> {
 
 #[tauri::command]
 pub fn open_tray_file(path: String) -> Result<(), String> {
+    if crate::is_demo_mode() {
+        return Ok(());
+    }
     let p = Path::new(path.trim());
     if !p.exists() {
         return Err("File no longer exists on disk.".into());
@@ -532,6 +536,9 @@ pub fn open_tray_file(path: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn reveal_tray_file(path: String) -> Result<(), String> {
+    if crate::is_demo_mode() {
+        return Ok(());
+    }
     let p = Path::new(path.trim());
     if !p.exists() {
         return Err("File no longer exists on disk.".into());
@@ -539,7 +546,7 @@ pub fn reveal_tray_file(path: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         std::process::Command::new("explorer.exe")
-            .arg(format!("/select,{}", path.trim()))
+            .arg(format!("/select,\"{}\"", path.trim()))
             .spawn()
             .map_err(|e| format!("Failed to open Explorer: {e}"))?;
         return Ok(());
@@ -552,6 +559,9 @@ pub fn reveal_tray_file(path: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn open_gmail_draft_in_brave(url: String, app: AppHandle) -> Result<bool, String> {
+    if crate::is_demo_mode() {
+        return Ok(true);
+    }
     use tauri::Manager;
     let pref = app
         .state::<crate::window::WindowController>()

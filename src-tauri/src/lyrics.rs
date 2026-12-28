@@ -79,7 +79,9 @@ fn parse_lrc_timestamp(tag: &str) -> Option<u64> {
     } else {
         frac_str.chars().take(3).collect::<String>().parse::<u64>().ok()?
     };
-    Some(mins * 60_000 + secs * 1_000 + ms)
+    let mins_ms = mins.saturating_mul(60_000);
+    let secs_ms = secs.saturating_mul(1_000);
+    Some(mins_ms.saturating_add(secs_ms).saturating_add(ms))
 }
 
 fn parse_synced_lrc(raw: &str) -> Vec<LyricLine> {
@@ -115,6 +117,9 @@ pub async fn fetch_track_lyrics(
     duration_secs: u64,
     cache: State<'_, LyricsCache>,
 ) -> Result<LyricsResult, String> {
+    if crate::is_demo_mode() {
+        return Ok(LyricsResult::empty());
+    }
     let clean_title = title.trim().to_string();
     let clean_artist = artist.trim().to_string();
     if clean_title.is_empty() {

@@ -235,6 +235,8 @@ function formatKeyEventToShortcut(e: globalThis.KeyboardEvent): string | null {
 
   let keyLabel: string | null = null;
   if (key === " ") keyLabel = "Space";
+  else if (/^Key([A-Z])$/.test(e.code)) keyLabel = e.code.slice(3);
+  else if (/^Digit([0-9])$/.test(e.code)) keyLabel = e.code.slice(5);
   else if (key.length === 1 && /[a-zA-Z0-9]/.test(key)) keyLabel = key.toUpperCase();
   else if (/^F([1-9]|1[0-2])$/i.test(key)) keyLabel = key.toUpperCase();
   else if (key === "ArrowUp") keyLabel = "Up";
@@ -255,6 +257,21 @@ function formatKeyEventToShortcut(e: globalThis.KeyboardEvent): string | null {
     keyLabel = key;
   } else if (["-", "=", "[", "]", "\\", ";", "'", ",", ".", "/", "`"].includes(key)) {
     keyLabel = key;
+  } else {
+    const codePunct: Record<string, string> = {
+      Minus: "-",
+      Equal: "=",
+      BracketLeft: "[",
+      BracketRight: "]",
+      Backslash: "\\",
+      Semicolon: ";",
+      Quote: "'",
+      Comma: ",",
+      Period: ".",
+      Slash: "/",
+      Backquote: "`",
+    };
+    keyLabel = codePunct[e.code] ?? null;
   }
   if (!keyLabel) return null;
 
@@ -471,7 +488,10 @@ export function PositionEditor({
                 aria-selected={active}
                 whileTap={{ scale: 0.975 }}
                 transition={SPRING_FLUID}
-                onClick={() => setTab(t.id)}
+                onClick={() => {
+                  setCapturingAction(null);
+                  setTab(t.id);
+                }}
                 className={`relative flex h-[22px] cursor-pointer items-center gap-1 rounded-full px-2 text-[9.5px] font-medium transition-colors ${
                   active ? "text-white" : "text-white/56 hover:text-white/88"
                 }`}
@@ -839,7 +859,7 @@ export function PositionEditor({
                           App Updates
                         </span>
                         <span className="tabular-nums rounded-full bg-white/[0.08] px-1.5 py-[1px] font-mono text-[8.5px] font-medium text-white/68">
-                          v{updaterStatus?.currentVersion ?? "1.3.0"}
+                          v{updaterStatus?.currentVersion ?? "2.0.0"}
                         </span>
                         {updaterStatus?.installMode && (
                           <span className="rounded-full bg-white/[0.06] px-1.5 py-[1px] text-[8px] font-medium capitalize text-white/46">
@@ -893,7 +913,7 @@ export function PositionEditor({
                               : updaterStatus?.state === "error"
                                 ? updaterStatus.errorMessage ?? "Unable to check right now"
                                 : updaterStatus?.statusMessage ??
-                                  `Up to date (v${updaterStatus?.currentVersion ?? "1.3.0"})`}
+                                  `Up to date (v${updaterStatus?.currentVersion ?? "2.0.0"})`}
                   </span>
 
                   <div className="flex shrink-0 items-center gap-1.5">

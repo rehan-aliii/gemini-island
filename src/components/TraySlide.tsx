@@ -79,6 +79,8 @@ interface TraySlideProps {
   phoneRemainingSecs: number;
   phoneReceivedFilesCount: number;
   phoneReceivedText: { text: string; isUrl: boolean } | null;
+  phoneLastReceivedKind: "files" | "text" | null;
+  phoneReceivedPaths: string[];
   ffmpegAvailable: boolean;
   convertBanner: TrayConvertBanner | null;
   snipBanner: string | null;
@@ -668,6 +670,8 @@ export function TraySlide({
   phoneRemainingSecs,
   phoneReceivedFilesCount,
   phoneReceivedText,
+  phoneLastReceivedKind,
+  phoneReceivedPaths,
   ffmpegAvailable,
   convertBanner,
   snipBanner,
@@ -851,7 +855,7 @@ export function TraySlide({
                 </div>
 
                 {/* Grouped conversion / compression / archive options with generous breathing room */}
-                <div className="flex flex-1 flex-col justify-center gap-2.5 py-2">
+                <div className="island-scroll flex min-h-0 flex-1 flex-col justify-center gap-2 overflow-y-auto py-1.5 pr-1">
                   {convertGroups.map((group) => (
                     <div key={group.title} className="flex items-center gap-3">
                       <span className="w-[68px] shrink-0 text-[10px] font-semibold uppercase tracking-[0.06em] text-white/48">
@@ -998,7 +1002,13 @@ export function TraySlide({
                       </span>
                       <button
                         type="button"
-                        onClick={() => onSaveFilesToDesktop(stagedFiles.map((f) => f.path))}
+                        onClick={() =>
+                          onSaveFilesToDesktop(
+                            phoneReceivedPaths.length > 0
+                              ? phoneReceivedPaths
+                              : stagedFiles.map((f) => f.path),
+                          )
+                        }
                         data-no-swipe="true"
                         className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-white/[0.14] bg-white/[0.08] px-2 py-0.5 text-[10px] font-medium text-white/85 transition-colors hover:bg-white/[0.16] hover:text-white"
                       >
@@ -1214,7 +1224,7 @@ export function TraySlide({
                           Cancel
                         </button>
                       </>
-                    ) : agenda.savedClientId && agenda.savedClientSecret ? (
+                    ) : agenda.savedClientId && agenda.hasSavedClientSecret ? (
                       <motion.button
                         type="button"
                         whileHover={{ scale: 1.025, y: -1 }}
@@ -1458,7 +1468,7 @@ export function TraySlide({
                           <span className="inline-flex items-center gap-1 text-emerald-200/90">
                             <Check className="h-3 w-3 shrink-0 stroke-[2.8]" />
                             <span className="truncate">
-                              {phoneReceivedText
+                              {phoneLastReceivedKind === "text" && phoneReceivedText
                                 ? phoneReceivedText.isUrl
                                   ? "Link copied to clipboard"
                                   : "Text copied to clipboard"

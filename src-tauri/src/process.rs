@@ -662,7 +662,10 @@ fn collect_workspace_diff(
                     if line.len() < 4 {
                         continue;
                     }
-                    let rel = line[3..].trim().trim_matches('"');
+                    let Some(after_prefix) = line.get(3..) else {
+                        continue;
+                    };
+                    let rel = after_prefix.trim().trim_matches('"');
                     let rel = rel.split(" -> ").last().unwrap_or(rel);
                     let abs = workspace.join(rel);
                     let mtime = fs::metadata(&abs)
@@ -962,14 +965,16 @@ pub fn select_antigravity_workspace(path: String, app: AppHandle) -> Antigravity
 }
 
 #[tauri::command]
-pub fn pick_workspace_folder(app: AppHandle) -> Option<AntigravitySnapshot> {
+pub async fn pick_workspace_folder(app: AppHandle) -> Option<AntigravitySnapshot> {
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        use std::process::{Command, Stdio};
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let app_clone = app.clone();
+        return tauri::async_runtime::spawn_blocking(move || {
+            use std::os::windows::process::CommandExt;
+            use std::process::{Command, Stdio};
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-        let script = r#"
+            let script = r#"
 Add-Type -AssemblyName System.Windows.Forms | Out-Null
 $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
 $dlg.Description = 'Select a project workspace to monitor in Gemini Island'
@@ -978,40 +983,44 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     Write-Output $dlg.SelectedPath
 }
 "#;
-        let output = Command::new("powershell.exe")
-            .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", script])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .ok()?;
+            let output = Command::new("powershell.exe")
+                .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", script])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .ok()?;
 
-        let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if chosen.is_empty() {
-            return None;
-        }
-        let p = PathBuf::from(&chosen);
-        if !p.is_dir() {
-            return None;
-        }
-
-        let state = app.state::<AntigravityMonitorState>();
-        {
-            let mut saved = state.saved.lock().unwrap();
-            let norm = p.to_string_lossy().into_owned();
-            if !saved
-                .custom
-                .iter()
-                .any(|c| c.eq_ignore_ascii_case(&norm))
-            {
-                saved.custom.insert(0, norm.clone());
-                saved.custom.truncate(4);
+            let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if chosen.is_empty() {
+                return None;
             }
-            saved.selected = Some(norm);
-            save_workspaces(&saved);
-        }
-        Some(get_antigravity_snapshot(app))
+            let p = PathBuf::from(&chosen);
+            if !p.is_dir() {
+                return None;
+            }
+
+            let state = app_clone.state::<AntigravityMonitorState>();
+            {
+                let mut saved = state.saved.lock().unwrap();
+                let norm = p.to_string_lossy().into_owned();
+                if !saved
+                    .custom
+                    .iter()
+                    .any(|c| c.eq_ignore_ascii_case(&norm))
+                {
+                    saved.custom.insert(0, norm.clone());
+                    saved.custom.truncate(4);
+                }
+                saved.selected = Some(norm);
+                save_workspaces(&saved);
+            }
+            Some(get_antigravity_snapshot(app_clone))
+        })
+        .await
+        .ok()
+        .flatten();
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -2058,9 +2067,29 @@ mod win32 {
 
                     prev_cpu = next_cpu;
 
-                    // Update Antigravity live signals & cache command line only once per PID.
+                    // Update Antigravity live signals & cache command line only once per PID
+                    // (run expensive CIM query OUTSIDE the signals mutex so UI IPC never stalls).
                     let active_ag = detected == Some("Antigravity");
                     let mon = app.state::<AntigravityMonitorState>();
+                    let pending_cmdline = if active_ag {
+                        if let Some((pid, exe_name)) = top_cmd_proc.as_ref() {
+                            let is_cached = mon
+                                .signals
+                                .lock()
+                                .unwrap()
+                                .cached_cmdlines
+                                .contains_key(pid);
+                            if is_cached {
+                                None
+                            } else {
+                                Some((*pid, query_process_cmdline_friendly(*pid, exe_name)))
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
                     let should_emit_ag_signal = {
                         let mut sig = mon.signals.lock().unwrap();
                         let prev_running = sig.is_running;
@@ -2092,15 +2121,21 @@ mod win32 {
                                 sig.ever_run = true;
                             }
 
+                            if let Some((pid, friendly)) = pending_cmdline {
+                                if sig.cached_cmdlines.len() >= 128 {
+                                    sig.cached_cmdlines.clear();
+                                }
+                                sig.cached_cmdlines.insert(pid, friendly);
+                            }
+
                             if let Some((pid, exe_name)) = top_cmd_proc {
                                 sig.active_cmd_pid = Some(pid);
-                                if let Some(cached) = sig.cached_cmdlines.get(&pid) {
-                                    sig.active_command = Some(cached.clone());
-                                } else {
-                                    let friendly = query_process_cmdline_friendly(pid, &exe_name);
-                                    sig.cached_cmdlines.insert(pid, friendly.clone());
-                                    sig.active_command = Some(friendly);
-                                }
+                                sig.active_command = Some(
+                                    sig.cached_cmdlines
+                                        .get(&pid)
+                                        .cloned()
+                                        .unwrap_or(exe_name),
+                                );
                             } else {
                                 sig.active_cmd_pid = None;
                                 sig.active_command = None;

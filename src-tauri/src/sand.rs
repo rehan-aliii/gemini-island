@@ -80,11 +80,8 @@ fn save_sand_to_disk(data: &FocusSandData) {
     let Some(path) = sand_path() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     if let Ok(json) = serde_json::to_string_pretty(data) {
-        let _ = fs::write(path, json);
+        let _ = crate::window::write_atomic(&path, json.as_bytes());
     }
 }
 

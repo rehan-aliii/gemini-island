@@ -481,6 +481,8 @@ pub struct AppConfig {
     #[serde(alias = "skipped_update_version", default)]
     pub skipped_update_version: Option<String>,
     #[serde(default)]
+    pub config_version: Option<u32>,
+    #[serde(default)]
     pub hotkeys: crate::hotkeys::HotkeysConfig,
 }
 
@@ -511,6 +513,7 @@ impl Default for AppConfig {
             fullscreen_auto_hide: true,
             auto_check_updates: true,
             skipped_update_version: None,
+            config_version: Some(2),
             hotkeys: crate::hotkeys::HotkeysConfig::default(),
         }
     }
@@ -653,12 +656,15 @@ fn load_config() -> AppConfig {
             if !has_workspace_tool_key && !cfg.show_antigravity_tab {
                 cfg.workspace_tool = "hidden".to_string();
             }
-            // Reset legacy 10px default margins to the flush 48px-taskbar defaults (12 left / 4 bottom).
-            if cfg.margin_left == 10 && cfg.margin_bottom == 10 {
-                cfg.margin_left = DEFAULT_MARGIN_LEFT;
-                cfg.margin_bottom = DEFAULT_MARGIN_BOTTOM;
-            } else if cfg.margin_bottom == 10 {
-                cfg.margin_bottom = DEFAULT_MARGIN_BOTTOM;
+            // One-time legacy migration: reset old 10px defaults only when upgrading from
+            // configs saved before `configVersion` existed (never clobber intentional 10px offsets).
+            if cfg.config_version.is_none() {
+                if cfg.margin_left == 10 && cfg.margin_bottom == 10 {
+                    cfg.margin_left = DEFAULT_MARGIN_LEFT;
+                    cfg.margin_bottom = DEFAULT_MARGIN_BOTTOM;
+                } else if cfg.margin_bottom == 10 {
+                    cfg.margin_bottom = DEFAULT_MARGIN_BOTTOM;
+                }
             }
             let workspace_tool = normalize_workspace_tool(&cfg.workspace_tool);
             Some(AppConfig {
@@ -691,6 +697,7 @@ fn load_config() -> AppConfig {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string),
+                config_version: Some(2),
                 hotkeys: cfg.hotkeys.normalized(),
             })
         });
@@ -705,6 +712,108 @@ fn load_config() -> AppConfig {
     }
 }
 
+/// Atomically writes bytes to `path` via a sibling temp file + fsync + rename,
+/// preventing truncated config/credential/data files on crash or power loss.
+pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp_name = format!(
+        ".{}.tmp.{}",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("data"),
+        std::process::id()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    {
+        let mut f = fs::File::create(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    if fs::rename(&tmp_path, path).is_err() {
+        // On Windows, `rename` fails if destination exists on some older FS configs; remove + retry.
+        let _ = fs::remove_file(path);
+        let res = fs::rename(&tmp_path, path);
+        if res.is_err() {
+            let _ = fs::remove_file(&tmp_path);
+        }
+        return res;
+    }
+    Ok(())
+}
+
+/// Pure coordinate calculation for all 7 screen placements from `rcMonitor` bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MonitorBounds {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_target_rect_pure(
+    mon: MonitorBounds,
+    preset: PositionPreset,
+    margin_left: i32,
+    margin_bottom: i32,
+    margin_top: i32,
+    scale: f64,
+    taskbar_bounds: (i32, i32, i32), // (gap_below, tray_h, total_from_bottom)
+    onboarding_active: bool,
+) -> (i32, i32, i32, i32) {
+    if onboarding_active {
+        let win_w = (ONBOARDING_WINDOW_WIDTH * scale).round() as i32;
+        let win_h = (ONBOARDING_WINDOW_HEIGHT * scale).round() as i32;
+        let mon_w = mon.right - mon.left;
+        let mon_h = mon.bottom - mon.top;
+        let x = mon.left + (mon_w - win_w) / 2;
+        let y = mon.top + (mon_h - win_h) / 2;
+        return (x, y, win_w, win_h);
+    }
+    let win_w = (WINDOW_WIDTH * scale).round() as i32;
+    let win_h = (WINDOW_HEIGHT * scale).round() as i32;
+    let pad_edge = (PAD_EDGE * scale).round() as i32;
+    let pad_vert = (PAD_VERT_EDGE * scale).round() as i32;
+    let pill_h = (PILL_HEIGHT * scale).round() as i32;
+
+    let x = match preset.horiz_align() {
+        HorizAlign::Left => mon.left + (margin_left as f64 * scale).round() as i32 - pad_edge,
+        HorizAlign::Right => {
+            mon.right - (margin_left as f64 * scale).round() as i32 + pad_edge - win_w
+        }
+        HorizAlign::Center => {
+            let mon_w = mon.right - mon.left;
+            mon.left + (mon_w - win_w) / 2
+        }
+    };
+
+    let y = match preset.vert_align() {
+        VertAlign::Bottom => {
+            let (gap_below, tray_h, total_from_bottom) = taskbar_bounds;
+            let max_bottom = (total_from_bottom - pill_h).max(0);
+            let effective_bottom = if margin_bottom == DEFAULT_MARGIN_BOTTOM {
+                (gap_below + ((tray_h - pill_h) / 2).max(0)).clamp(0, max_bottom)
+            } else {
+                ((margin_bottom as f64 * scale).round() as i32).clamp(0, max_bottom)
+            };
+            mon.bottom - effective_bottom + pad_vert - win_h
+        }
+        VertAlign::Top => {
+            let max_top = ((mon.bottom - mon.top) - win_h).max(0);
+            let effective_top = ((margin_top as f64 * scale).round() as i32).clamp(0, max_top);
+            mon.top + effective_top - pad_vert
+        }
+        VertAlign::Middle => {
+            let mon_h = mon.bottom - mon.top;
+            let centered = mon.top + (mon_h - win_h) / 2;
+            centered.clamp(mon.top, (mon.bottom - win_h).max(mon.top))
+        }
+    };
+
+    (x, y, win_w, win_h)
+}
+
 fn save_config(cfg: &AppConfig) {
     if crate::is_demo_mode() || crate::is_test_update_banner() {
         return;
@@ -712,11 +821,8 @@ fn save_config(cfg: &AppConfig) {
     let Some(path) = config_path() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     if let Ok(json) = serde_json::to_string_pretty(cfg) {
-        let _ = fs::write(path, json);
+        let _ = write_atomic(&path, json.as_bytes());
     }
 }
 
@@ -729,8 +835,9 @@ mod win32 {
     use windows_sys::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
         GetDIBits, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ReleaseDC, SelectObject,
-        SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-        HALFTONE, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, SRCCOPY,
+        SetBrushOrgEx, SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+        DIB_RGB_COLORS, HALFTONE, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+        SRCCOPY,
     };
     use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
@@ -742,7 +849,7 @@ mod win32 {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
-        GetMessageW, GetWindow, GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible,
+        GetMessageW, GetWindow, GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed,
         RegisterWindowMessageW, SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos,
         TranslateMessage, EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_CAPTUREEND,
         EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, HWND_TOPMOST, MSG,
@@ -1228,6 +1335,31 @@ mod win32 {
     }
 
     pub fn show_as_tool_window(window: &WebviewWindow, offsets: WindowOffsets, focus: bool) {
+        show_as_tool_window_inner(window, offsets, focus, None);
+    }
+
+    pub fn show_as_tool_window_with_sync(
+        window: &WebviewWindow,
+        offsets: WindowOffsets,
+        focus: bool,
+        app: AppHandle,
+        pill_mode: u8,
+        volume_popover: VolumePopoverRect,
+    ) {
+        show_as_tool_window_inner(
+            window,
+            offsets,
+            focus,
+            Some((app, pill_mode, volume_popover)),
+        );
+    }
+
+    fn show_as_tool_window_inner(
+        window: &WebviewWindow,
+        offsets: WindowOffsets,
+        focus: bool,
+        post_sync: Option<(AppHandle, u8, VolumePopoverRect)>,
+    ) {
         sync_anchor_atomics(&offsets);
         let win = window.clone();
         let _ = window.run_on_main_thread(move || {
@@ -1247,6 +1379,12 @@ mod win32 {
             }
             if focus {
                 let _ = win.set_focus();
+            }
+            if let Some((app, mode, pop)) = post_sync {
+                let preset = PositionPreset::from_str(&offsets.position_preset);
+                let (in_active, _) = hit_test_cursor(&win, mode, pop, false, preset);
+                sync_click_through(&win, in_active || focus);
+                let _ = app.emit("island-refresh-backdrop", ());
             }
         });
     }
@@ -1371,58 +1509,27 @@ mod win32 {
     ) -> Option<(i32, i32, i32, i32)> {
         let (_, mon) = primary_monitor_rect(Some(hwnd))?;
         let scale = scale_override.unwrap_or_else(|| dpi_scale_for_hwnd(hwnd));
-        if ONBOARDING_ACTIVE.load(Ordering::Relaxed) {
-            let win_w = (ONBOARDING_WINDOW_WIDTH * scale).round() as i32;
-            let win_h = (ONBOARDING_WINDOW_HEIGHT * scale).round() as i32;
-            let mon_w = mon.right - mon.left;
-            let mon_h = mon.bottom - mon.top;
-            let x = mon.left + (mon_w - win_w) / 2;
-            let y = mon.top + (mon_h - win_h) / 2;
-            return Some((x, y, win_w, win_h));
-        }
-        let win_w = (WINDOW_WIDTH * scale).round() as i32;
-        let win_h = (WINDOW_HEIGHT * scale).round() as i32;
-        let pad_edge = (PAD_EDGE * scale).round() as i32;
-        let pad_vert = (PAD_VERT_EDGE * scale).round() as i32;
-        let pill_h = (PILL_HEIGHT * scale).round() as i32;
-
-        let x = match preset.horiz_align() {
-            HorizAlign::Left => mon.left + (margin_left as f64 * scale).round() as i32 - pad_edge,
-            HorizAlign::Right => {
-                mon.right - (margin_left as f64 * scale).round() as i32 + pad_edge - win_w
-            }
-            HorizAlign::Center => {
-                let mon_w = mon.right - mon.left;
-                mon.left + (mon_w - win_w) / 2
-            }
+        let bounds = MonitorBounds {
+            left: mon.left,
+            top: mon.top,
+            right: mon.right,
+            bottom: mon.bottom,
         };
-
-        let y = match preset.vert_align() {
-            VertAlign::Bottom => {
-                let (gap_below, tray_h, total_from_bottom) = taskbar_bounds_phys(&mon, scale);
-                let max_bottom = (total_from_bottom - pill_h).max(0);
-                // Lock strictly inside the bottom taskbar strip `[Shell_TrayWnd.top, rcMonitor.bottom]`
-                // so the pill can never drift above `Shell_TrayWnd.top`.
-                let effective_bottom = if margin_bottom == DEFAULT_MARGIN_BOTTOM {
-                    (gap_below + ((tray_h - pill_h) / 2).max(0)).clamp(0, max_bottom)
-                } else {
-                    ((margin_bottom as f64 * scale).round() as i32).clamp(0, max_bottom)
-                };
-                mon.bottom - effective_bottom + pad_vert - win_h
-            }
-            VertAlign::Top => {
-                let max_top = ((mon.bottom - mon.top) - win_h).max(0);
-                let effective_top = ((margin_top as f64 * scale).round() as i32).clamp(0, max_top);
-                mon.top + effective_top - pad_vert
-            }
-            VertAlign::Middle => {
-                let mon_h = mon.bottom - mon.top;
-                let centered = mon.top + (mon_h - win_h) / 2;
-                centered.clamp(mon.top, (mon.bottom - win_h).max(mon.top))
-            }
+        let tb = if preset.vert_align() == VertAlign::Bottom {
+            taskbar_bounds_phys(&mon, scale)
+        } else {
+            (0, 0, 0)
         };
-
-        Some((x, y, win_w, win_h))
+        Some(compute_target_rect_pure(
+            bounds,
+            preset,
+            margin_left,
+            margin_bottom,
+            margin_top,
+            scale,
+            tb,
+            ONBOARDING_ACTIVE.load(Ordering::Relaxed),
+        ))
     }
 
     fn compute_target_rect_from_atomics(
@@ -1791,6 +1898,7 @@ mod win32 {
                 if !small_dc.is_null() && !small_bmp.is_null() {
                     let old_small = SelectObject(small_dc, small_bmp);
                     SetStretchBltMode(small_dc, HALFTONE);
+                    SetBrushOrgEx(small_dc, 0, 0, std::ptr::null_mut());
                     let stretch_ok = StretchBlt(
                         small_dc,
                         0,
@@ -2010,10 +2118,11 @@ mod win32 {
 
             let mut state: QUERY_USER_NOTIFICATION_STATE = 0;
             if SHQueryUserNotificationState(&mut state) == 0 {
-                if state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE {
-                    return true;
-                }
-                if state == QUNS_BUSY && covers_monitor {
+                if (state == QUNS_RUNNING_D3D_FULL_SCREEN
+                    || state == QUNS_PRESENTATION_MODE
+                    || state == QUNS_BUSY)
+                    && covers_monitor
+                {
                     return true;
                 }
             }
@@ -2022,8 +2131,12 @@ mod win32 {
                 return false;
             }
 
-            // Ignore standard maximized windows that only cover the work area or carry
-            // caption+thickframe resize borders around rcMonitor.
+            // Ignore standard maximized windows (including auto-hidden taskbar setups where
+            // maximized DWM frames slightly extend past rcMonitor).
+            if IsZoomed(fg) != 0 {
+                return false;
+            }
+
             let style = GetWindowLongW(fg, GWL_STYLE) as u32;
             let has_caption_frame = (style & WS_CAPTION) == WS_CAPTION && (style & WS_THICKFRAME) != 0;
             if has_caption_frame {
@@ -2249,41 +2362,29 @@ fn start_background_monitors(app: AppHandle) {
                         if is_fs != was_fs {
                             crate::hotkeys::set_fullscreen_suspended(is_fs);
                             if is_fs {
+                                let wc = fs_app.state::<WindowController>();
                                 fs_expanded.store(false, Ordering::Relaxed);
                                 fs_pill_mode.store(MODE_IDLE, Ordering::Relaxed);
-                                apply_memory_usage_level(
-                                    &window,
-                                    &fs_app.state::<WindowController>(),
-                                    true,
-                                );
+                                wc.drag_active.store(false, Ordering::Relaxed);
+                                *wc.volume_popover.lock().unwrap() = VolumePopoverRect::default();
+                                apply_memory_usage_level(&window, &wc, true);
                                 let _ = fs_app.emit("island-force-collapse", ());
                                 let _ = fs_app.emit("island-fullscreen-changed", true);
                                 let _ = window.hide();
                             } else {
                                 let _ = fs_app.emit("island-fullscreen-changed", false);
                                 if !is_user_hidden {
-                                    let offsets = fs_app
-                                        .state::<WindowController>()
-                                        .config
-                                        .lock()
-                                        .unwrap()
-                                        .offsets();
-                                    win32::show_as_tool_window(&window, offsets.clone(), false);
-                                    let pop = *fs_app
-                                        .state::<WindowController>()
-                                        .volume_popover
-                                        .lock()
-                                        .unwrap();
-                                    let preset = PositionPreset::from_str(&offsets.position_preset);
-                                    let (in_active, _) = win32::hit_test_cursor(
+                                    let wc = fs_app.state::<WindowController>();
+                                    let offsets = wc.config.lock().unwrap().offsets();
+                                    let pop = *wc.volume_popover.lock().unwrap();
+                                    win32::show_as_tool_window_with_sync(
                                         &window,
+                                        offsets,
+                                        false,
+                                        fs_app.clone(),
                                         fs_pill_mode.load(Ordering::Relaxed),
                                         pop,
-                                        false,
-                                        preset,
                                     );
-                                    win32::sync_click_through(&window, in_active);
-                                    let _ = fs_app.emit("island-refresh-backdrop", ());
                                 }
                             }
                         } else if should_be_visible {
@@ -2395,13 +2496,17 @@ pub fn restore_pill_after_snip(app: &AppHandle, expand_to_tray: bool) {
     {
         win32::set_snip_active(false);
         if expand_to_tray || (!user_hidden && !fs_hidden) {
-            win32::show_as_tool_window(&window, offsets.clone(), expand_to_tray);
-            win32::set_hook_active(true);
-            let preset = PositionPreset::from_str(&offsets.position_preset);
             let pop = *state.volume_popover.lock().unwrap();
             let mode = state.pill_mode.load(Ordering::Relaxed);
-            let (in_active, _) = win32::hit_test_cursor(&window, mode, pop, false, preset);
-            win32::sync_click_through(&window, in_active || expand_to_tray);
+            win32::set_hook_active(true);
+            win32::show_as_tool_window_with_sync(
+                &window,
+                offsets,
+                expand_to_tray,
+                app.clone(),
+                mode,
+                pop,
+            );
         }
     }
     #[cfg(not(target_os = "windows"))]
@@ -2413,8 +2518,8 @@ pub fn restore_pill_after_snip(app: &AppHandle, expand_to_tray: bool) {
                 let _ = window.set_focus();
             }
         }
+        let _ = app.emit("island-refresh-backdrop", ());
     }
-    let _ = app.emit("island-refresh-backdrop", ());
 }
 
 pub fn toggle_pill_visibility(app: &AppHandle) {
@@ -2444,6 +2549,7 @@ pub fn toggle_pill_visibility(app: &AppHandle) {
         state.user_hidden.store(true, Ordering::Relaxed);
         state.expanded.store(false, Ordering::Relaxed);
         state.pill_mode.store(MODE_IDLE, Ordering::Relaxed);
+        *state.volume_popover.lock().unwrap() = VolumePopoverRect::default();
         #[cfg(target_os = "windows")]
         win32::set_hook_active(false);
         let _ = app.emit("island-force-collapse", ());
@@ -2514,7 +2620,10 @@ pub fn capture_backdrop(
     window: WebviewWindow,
     state: State<'_, WindowController>,
 ) -> Option<String> {
-    if state.fullscreen_hidden.load(Ordering::Relaxed) {
+    if state.fullscreen_hidden.load(Ordering::Relaxed)
+        || state.user_hidden.load(Ordering::Relaxed)
+        || is_snip_active_public()
+    {
         return None;
     }
     #[cfg(target_os = "windows")]
@@ -2533,7 +2642,10 @@ pub fn capture_pill_backdrop(
     window: WebviewWindow,
     state: State<'_, WindowController>,
 ) -> Option<String> {
-    if state.fullscreen_hidden.load(Ordering::Relaxed) {
+    if state.fullscreen_hidden.load(Ordering::Relaxed)
+        || state.user_hidden.load(Ordering::Relaxed)
+        || is_snip_active_public()
+    {
         return None;
     }
     #[cfg(target_os = "windows")]
@@ -2962,6 +3074,9 @@ const AUTOSTART_VALUE_NAME: &str = "Gemini Island";
 
 #[tauri::command]
 pub fn get_autostart_enabled() -> bool {
+    if crate::is_demo_mode() {
+        return false;
+    }
     #[cfg(target_os = "windows")]
     {
         use std::ffi::OsStr;
@@ -3125,5 +3240,111 @@ pub fn get_system_idle_secs() -> u32 {
     #[cfg(not(target_os = "windows"))]
     {
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computes_all_seven_placements_from_rc_monitor_across_dpis() {
+        let presets = [
+            PositionPreset::BottomLeft,
+            PositionPreset::BottomRight,
+            PositionPreset::TopLeft,
+            PositionPreset::TopMiddle,
+            PositionPreset::TopRight,
+            PositionPreset::LeftSide,
+            PositionPreset::RightSide,
+        ];
+        for (mon, scales) in [
+            (
+                MonitorBounds { left: 0, top: 0, right: 1920, bottom: 1080 },
+                &[1.0, 1.25, 1.5, 2.0][..],
+            ),
+            (
+                MonitorBounds { left: -1920, top: 0, right: 0, bottom: 1080 },
+                &[1.0, 1.5][..],
+            ),
+        ] {
+            for &scale in scales {
+                let win_w = (WINDOW_WIDTH * scale).round() as i32;
+                let win_h = (WINDOW_HEIGHT * scale).round() as i32;
+                let pad_edge = (PAD_EDGE * scale).round() as i32;
+                let pad_vert = (PAD_VERT_EDGE * scale).round() as i32;
+                let pill_h = (PILL_HEIGHT * scale).round() as i32;
+                let tray_h = (48.0 * scale).round() as i32;
+                let tb = (0, tray_h, tray_h);
+
+                for preset in presets {
+                    let (x, y, w, h) = compute_target_rect_pure(
+                        mon,
+                        preset,
+                        DEFAULT_MARGIN_LEFT,
+                        DEFAULT_MARGIN_BOTTOM,
+                        DEFAULT_MARGIN_TOP,
+                        scale,
+                        tb,
+                        false,
+                    );
+                    assert_eq!((w, h), (win_w, win_h));
+                    match preset {
+                        PositionPreset::BottomLeft => {
+                            assert_eq!(x, mon.left + (DEFAULT_MARGIN_LEFT as f64 * scale).round() as i32 - pad_edge);
+                            assert_eq!(y + h - pad_vert, mon.bottom - ((tray_h - pill_h) / 2).max(0));
+                        }
+                        PositionPreset::BottomRight => {
+                            assert_eq!(x + w, mon.right - (DEFAULT_MARGIN_LEFT as f64 * scale).round() as i32 + pad_edge);
+                            assert_eq!(y + h - pad_vert, mon.bottom - ((tray_h - pill_h) / 2).max(0));
+                        }
+                        PositionPreset::TopLeft => {
+                            assert_eq!(x, mon.left + (DEFAULT_MARGIN_LEFT as f64 * scale).round() as i32 - pad_edge);
+                            assert_eq!(y, mon.top + (DEFAULT_MARGIN_TOP as f64 * scale).round() as i32 - pad_vert);
+                        }
+                        PositionPreset::TopMiddle => {
+                            assert_eq!(x, mon.left + ((mon.right - mon.left) - win_w) / 2);
+                            assert_eq!(y, mon.top + (DEFAULT_MARGIN_TOP as f64 * scale).round() as i32 - pad_vert);
+                        }
+                        PositionPreset::TopRight => {
+                            assert_eq!(x + w, mon.right - (DEFAULT_MARGIN_LEFT as f64 * scale).round() as i32 + pad_edge);
+                            assert_eq!(y, mon.top + (DEFAULT_MARGIN_TOP as f64 * scale).round() as i32 - pad_vert);
+                        }
+                        PositionPreset::LeftSide => {
+                            assert_eq!(x, mon.left + (DEFAULT_MARGIN_LEFT as f64 * scale).round() as i32 - pad_edge);
+                            assert_eq!(y, mon.top + ((mon.bottom - mon.top) - win_h) / 2);
+                        }
+                        PositionPreset::RightSide => {
+                            assert_eq!(x + w, mon.right - (DEFAULT_MARGIN_LEFT as f64 * scale).round() as i32 + pad_edge);
+                            assert_eq!(y, mon.top + ((mon.bottom - mon.top) - win_h) / 2);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Onboarding centers on rcMonitor regardless of preset.
+        let mon = MonitorBounds { left: 0, top: 0, right: 2560, bottom: 1440 };
+        let (ox, oy, ow, oh) = compute_target_rect_pure(mon, PositionPreset::TopRight, 12, 4, 8, 1.0, (0, 48, 48), true);
+        assert_eq!((ow, oh), (ONBOARDING_WINDOW_WIDTH as i32, ONBOARDING_WINDOW_HEIGHT as i32));
+        assert_eq!(ox, (2560 - ow) / 2);
+        assert_eq!(oy, (1440 - oh) / 2);
+    }
+
+    #[test]
+    fn clamps_custom_bottom_margin_strictly_inside_taskbar_strip() {
+        let mon = MonitorBounds { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let tb = (0, 48, 48);
+        let (_, y, _, h) = compute_target_rect_pure(mon, PositionPreset::BottomLeft, 12, 200, 8, 1.0, tb, false);
+        let pill_bottom_from_mon = mon.bottom - (y + h - PAD_VERT_EDGE as i32);
+        assert_eq!(pill_bottom_from_mon, 48 - PILL_HEIGHT as i32);
+    }
+
+    #[test]
+    fn position_preset_aliases_and_fallback() {
+        assert_eq!(PositionPreset::from_str("top-center"), PositionPreset::TopMiddle);
+        assert_eq!(PositionPreset::from_str("middle-left"), PositionPreset::LeftSide);
+        assert_eq!(PositionPreset::from_str("middle-right"), PositionPreset::RightSide);
+        assert_eq!(PositionPreset::from_str("unknown"), PositionPreset::BottomLeft);
     }
 }

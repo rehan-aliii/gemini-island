@@ -89,11 +89,8 @@ fn save_study_to_disk(data: &StudyData) {
     let Some(path) = study_data_path() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     if let Ok(json) = serde_json::to_string_pretty(data) {
-        let _ = fs::write(path, json);
+        let _ = crate::window::write_atomic(&path, json.as_bytes());
     }
 }
 
@@ -138,9 +135,15 @@ pub fn normalize_spotify_uri(raw: &str) -> (String, String) {
                 let web = format!("https://open.spotify.com/{kind}/{id}");
                 return (native, web);
             }
-            return (trimmed.to_string(), trimmed.to_string());
+            return (
+                DEFAULT_SPOTIFY_STUDY_URI.to_string(),
+                DEFAULT_SPOTIFY_STUDY_WEB.to_string(),
+            );
         }
-        return (trimmed.to_string(), trimmed.to_string());
+        return (
+            DEFAULT_SPOTIFY_STUDY_URI.to_string(),
+            DEFAULT_SPOTIFY_STUDY_WEB.to_string(),
+        );
     }
 
     (
@@ -166,12 +169,46 @@ pub fn save_study_data(mut data: StudyData) -> StudyData {
     data
 }
 
+fn validate_external_target(cleaned: &str) -> Result<(), String> {
+    if cleaned.starts_with(r"\\") {
+        return Err("Network UNC targets are blocked for safety.".into());
+    }
+    if let Ok(parsed) = url::Url::parse(cleaned) {
+        let scheme = parsed.scheme().to_ascii_lowercase();
+        if matches!(scheme.as_str(), "http" | "https" | "spotify") {
+            return Ok(());
+        }
+        // On Windows, drive-letter paths parse as scheme "c"/"d"/etc.
+        if !(scheme.len() == 1 && scheme.as_bytes()[0].is_ascii_alphabetic()) {
+            return Err(format!("Blocked URL scheme '{scheme}:' for safety."));
+        }
+    }
+    let path = std::path::Path::new(cleaned);
+    if !path.exists() {
+        return Err("Target file or URL does not exist.".into());
+    }
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        let lower = ext.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "exe" | "bat" | "cmd" | "ps1" | "vbs" | "vbe" | "js" | "jse" | "hta" | "scr" | "msi" | "lnk" | "pif" | "com"
+        ) {
+            return Err(format!("Blocked executable target (.{lower}) for safety."));
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn open_external_target(target: String) -> Result<(), String> {
+    if crate::is_demo_mode() {
+        return Ok(());
+    }
     let cleaned = target.trim().trim_matches('"');
     if cleaned.is_empty() {
         return Err("Target path or URL is empty.".into());
     }
+    validate_external_target(cleaned)?;
 
     #[cfg(target_os = "windows")]
     {
@@ -190,6 +227,9 @@ pub fn open_spotify_study(target: Option<String>) -> Result<String, String> {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| load_study_from_disk().spotify_target);
     let (native_uri, web_fallback) = normalize_spotify_uri(&raw);
+    if crate::is_demo_mode() {
+        return Ok(native_uri);
+    }
 
     #[cfg(target_os = "windows")]
     {
@@ -235,6 +275,9 @@ pub(crate) fn read_clipboard_text_native() -> Result<String, String> {
 
 #[tauri::command]
 pub fn copy_to_clipboard(text: String) -> Result<(), String> {
+    if crate::is_demo_mode() {
+        return Ok(());
+    }
     copy_text_native(&text)
 }
 
@@ -246,7 +289,9 @@ mod win32 {
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
     };
-    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows_sys::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+    };
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -339,8 +384,10 @@ mod win32 {
                 CloseClipboard();
                 return Err("Failed to read clipboard memory.".into());
             }
+            let global_bytes = GlobalSize(handle);
+            let max_elems = (global_bytes / std::mem::size_of::<u16>()).min(1_000_000);
             let mut len = 0usize;
-            while *ptr.add(len) != 0 {
+            while len < max_elems && *ptr.add(len) != 0 {
                 len += 1;
             }
             let slice = std::slice::from_raw_parts(ptr, len);

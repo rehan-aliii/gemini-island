@@ -163,7 +163,9 @@ pub fn run() {
                     "quit" => {
                         hotkeys::shutdown_hotkeys();
                         phone_transfer::shutdown_active_server(app_handle);
-                        audio::reset_eq_apo_boost_on_exit();
+                        if !is_demo_mode() {
+                            audio::reset_eq_apo_boost_on_exit();
+                        }
                         app_handle.exit(0);
                     }
                     _ => {}

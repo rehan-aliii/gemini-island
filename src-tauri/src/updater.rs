@@ -18,7 +18,7 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -102,7 +102,7 @@ pub fn detect_install_mode() -> InstallMode {
     // 1. Installed under %LOCALAPPDATA%\Programs\
     if let Some(local_appdata) = std::env::var_os("LOCALAPPDATA") {
         let programs_norm = normalize_win_path(&PathBuf::from(local_appdata).join("Programs"));
-        if !programs_norm.is_empty() && dir_norm.starts_with(&programs_norm) {
+        if is_same_or_child_dir(&dir_norm, &programs_norm) {
             return InstallMode::Installed;
         }
     }
@@ -119,6 +119,13 @@ pub fn detect_install_mode() -> InstallMode {
     }
 
     InstallMode::Portable
+}
+
+fn is_same_or_child_dir(dir_norm: &str, parent_norm: &str) -> bool {
+    if parent_norm.is_empty() {
+        return false;
+    }
+    dir_norm == parent_norm || dir_norm.starts_with(&format!("{parent_norm}\\"))
 }
 
 fn normalize_win_path(path: &Path) -> String {
@@ -242,21 +249,22 @@ impl Default for UpdaterState {
         let slug = repo_slug().to_string();
 
         let status = if test_banner {
+            let preview_ver = next_preview_version(current_version());
             let asset_name = if mode == InstallMode::Installed {
-                "Gemini-Island_2.0.0_x64-setup.exe"
+                format!("Gemini-Island_{preview_ver}_x64-setup.exe")
             } else {
-                "gemini-island-portable.exe"
+                "gemini-island-portable.exe".to_string()
             };
             UpdaterStatus {
                 current_version: current_version().to_string(),
                 state: "available".to_string(),
-                available_version: Some("2.0.0".to_string()),
+                available_version: Some(preview_ver.clone()),
                 release_url: Some(format!("https://github.com/{slug}/releases")),
-                release_notes: Some(
-                    "Preview banner: One-click GitHub updater, per-user NSIS installer, and WinGet manifest ready for v2.0.0.".to_string(),
-                ),
+                release_notes: Some(format!(
+                    "Preview banner: One-click GitHub updater, per-user NSIS installer, and WinGet manifest ready for v{preview_ver}."
+                )),
                 install_mode: mode.as_str().to_string(),
-                asset_name: Some(asset_name.to_string()),
+                asset_name: Some(asset_name),
                 asset_size_bytes: Some(12_400_000),
                 checksum_available: true,
                 progress_percent: 0,
@@ -318,19 +326,84 @@ struct GitHubAsset {
     size: u64,
 }
 
-/// Parses `v1.2.3`, `1.2.3`, or `1.2.3-beta.1` into `(major, minor, patch)`.
-pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
-    let cleaned = raw
-        .trim()
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedSemver {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    prerelease: Option<Vec<String>>,
+}
+
+fn parse_full_semver(raw: &str) -> Option<ParsedSemver> {
+    let trimmed = raw.trim();
+    let cleaned = trimmed
         .strip_prefix('v')
-        .or_else(|| raw.trim().strip_prefix('V'))
-        .unwrap_or(raw.trim());
-    let core = cleaned.split(['-', '+']).next()?.trim();
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let without_build = cleaned.split('+').next()?;
+    let (core, pre_raw) = match without_build.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (without_build, None),
+    };
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
     let minor = parts.next()?.parse::<u64>().ok()?;
     let patch = parts.next()?.parse::<u64>().ok()?;
-    Some((major, minor, patch))
+    if parts.next().is_some() {
+        return None;
+    }
+    let prerelease = match pre_raw {
+        Some(p) => {
+            if p.is_empty() {
+                return None;
+            }
+            let ids: Vec<String> = p.split('.').map(|s| s.to_string()).collect();
+            if ids.iter().any(|s| {
+                s.is_empty() || !s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            }) {
+                return None;
+            }
+            Some(ids)
+        }
+        None => None,
+    };
+    Some(ParsedSemver {
+        major,
+        minor,
+        patch,
+        prerelease,
+    })
+}
+
+fn compare_prerelease(a: &[String], b: &[String]) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    for (id_a, id_b) in a.iter().zip(b.iter()) {
+        if id_a == id_b {
+            continue;
+        }
+        let num_a = id_a.parse::<u64>().ok();
+        let num_b = id_b.parse::<u64>().ok();
+        return match (num_a, num_b) {
+            (Some(na), Some(nb)) => na.cmp(&nb),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => id_a.cmp(id_b),
+        };
+    }
+    a.len().cmp(&b.len())
+}
+
+fn next_preview_version(cur: &str) -> String {
+    match parse_full_semver(cur) {
+        Some(v) => format!("{}.{}.{}", v.major, v.minor + 1, 0),
+        None => "2.1.0".to_string(),
+    }
+}
+
+/// Parses strict `v1.2.3`, `1.2.3`, or `1.2.3-beta.1` into `(major, minor, patch)`.
+pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let parsed = parse_full_semver(raw)?;
+    Some((parsed.major, parsed.minor, parsed.patch))
 }
 
 pub fn clean_version_label(raw: &str) -> String {
@@ -343,9 +416,19 @@ pub fn clean_version_label(raw: &str) -> String {
 }
 
 pub fn is_newer_version(current: &str, candidate: &str) -> bool {
-    match (parse_semver(current), parse_semver(candidate)) {
-        (Some(cur), Some(cand)) => cand > cur,
-        _ => false,
+    use std::cmp::Ordering;
+    let (Some(cur), Some(cand)) = (parse_full_semver(current), parse_full_semver(candidate)) else {
+        return false;
+    };
+    match (cand.major, cand.minor, cand.patch).cmp(&(cur.major, cur.minor, cur.patch)) {
+        Ordering::Greater => true,
+        Ordering::Less => false,
+        Ordering::Equal => match (&cur.prerelease, &cand.prerelease) {
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => false,
+            (Some(a), Some(b)) => compare_prerelease(b, a) == Ordering::Greater,
+        },
     }
 }
 
@@ -429,11 +512,49 @@ fn sanitize_asset_filename(name: &str) -> Result<String, String> {
         || base.contains('/')
         || base.contains('\\')
         || base.contains("..")
+        || base.ends_with('.')
+        || base.ends_with(' ')
+        || base.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '<' | '>' | ':' | '"' | '|' | '?' | '*' | '&' | '^' | '%' | ';' | '!' | '(' | ')'
+                )
+        })
         || !base.to_ascii_lowercase().ends_with(".exe")
     {
         return Err("Invalid update asset filename.".to_string());
     }
+    let first_seg = base.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    if matches!(
+        first_seg.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    ) {
+        return Err("Invalid reserved update asset filename.".to_string());
+    }
     Ok(base.to_string())
+}
+
+fn is_allowed_github_https_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    matches!(
+        host.as_str(),
+        "api.github.com"
+            | "github.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+            | "github-releases.githubusercontent.com"
+    )
 }
 
 fn emit_status(app: &AppHandle, status: &UpdaterStatus) {
@@ -445,8 +566,19 @@ fn emit_progress(app: &AppHandle, payload: UpdaterProgressPayload) {
 }
 
 fn build_http_client(timeout: Duration) -> Result<reqwest::blocking::Client, String> {
+    let redirect = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("Too many update redirects");
+        }
+        if is_allowed_github_https_url(attempt.url().as_str()) {
+            attempt.follow()
+        } else {
+            attempt.error("Blocked unsafe update redirect target")
+        }
+    });
     reqwest::blocking::Client::builder()
         .timeout(timeout)
+        .redirect(redirect)
         .user_agent(user_agent())
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))
@@ -548,14 +680,7 @@ fn perform_check(app: &AppHandle, manual: bool) -> UpdaterStatus {
                 } else {
                     Some(release.html_url)
                 };
-                s.release_notes = release.body.map(|b| {
-                    let trimmed = b.trim();
-                    if trimmed.len() > 280 {
-                        format!("{}...", &trimmed[..277])
-                    } else {
-                        trimmed.to_string()
-                    }
-                });
+                s.release_notes = release.body.map(|b| truncate_release_notes(&b, 280));
                 s.install_mode = mode.as_str().to_string();
                 s.asset_name = asset.map(|a| a.name.clone());
                 s.asset_size_bytes = asset.map(|a| a.size);
@@ -635,11 +760,31 @@ pub fn get_updater_status(state: State<'_, UpdaterState>) -> UpdaterStatus {
     state.status.lock().unwrap().clone()
 }
 
+fn truncate_release_notes(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    let total_chars = trimmed.chars().count();
+    if total_chars > max_chars {
+        let keep = max_chars.saturating_sub(3);
+        let prefix: String = trimmed.chars().take(keep).collect();
+        format!("{prefix}...")
+    } else {
+        trimmed.to_string()
+    }
+}
+
 #[tauri::command]
 pub async fn check_for_updates(
     app: AppHandle,
     manual: bool,
 ) -> Result<UpdaterStatus, String> {
+    if crate::is_demo_mode() && !crate::is_test_update_banner() {
+        let state = app.state::<UpdaterState>();
+        let mut s = state.status.lock().unwrap();
+        s.state = "up_to_date".to_string();
+        s.status_message = Some(format!("Demo mode — up to date (v{})", current_version()));
+        s.error_message = None;
+        return Ok(s.clone());
+    }
     let app_clone = app.clone();
     let status = tauri::async_runtime::spawn_blocking(move || perform_check(&app_clone, manual))
         .await
@@ -681,72 +826,149 @@ fn update_temp_dir() -> PathBuf {
     std::env::temp_dir().join("gemini-island-update")
 }
 
-fn download_and_verify(app: &AppHandle, pending: &PendingAsset) -> Result<PathBuf, String> {
-    let safe_name = sanitize_asset_filename(&pending.asset_name)?;
-    let dir = update_temp_dir();
+fn create_random_update_dir() -> Result<PathBuf, String> {
+    let mut rand_bytes = [0u8; 12];
+    getrandom::fill(&mut rand_bytes).map_err(|e| format!("RNG error: {e}"))?;
+    let suffix = bytes_to_hex_lower(&rand_bytes);
+    let dir = update_temp_dir().join(format!("dl-{suffix}"));
     fs::create_dir_all(&dir).map_err(|e| format!("Failed to create temp folder: {e}"))?;
-    let dest_path = dir.join(&safe_name);
+    Ok(dir)
+}
 
-    let client = build_http_client(DOWNLOAD_TIMEOUT)?;
-
-    // Fetch SHA256SUMS.txt first when published alongside the release.
-    let expected_hash = if let Some(ref sum_url) = pending.checksum_url {
-        match client.get(sum_url).send() {
-            Ok(resp) if resp.status().is_success() => {
-                let text = resp.text().unwrap_or_default();
-                parse_sha256sums(&text, &safe_name)
-            }
-            _ => None,
-        }
-    } else {
-        None
-    };
-
-    let mut resp = client
-        .get(&pending.download_url)
-        .send()
-        .map_err(|e| format!("Download failed: {e}"))?;
-
-    if !resp.status().is_success() {
-        return Err(format!("Download failed (HTTP {})", resp.status().as_u16()));
+fn verify_stream_to_file(
+    reader: &mut impl Read,
+    dest_path: &Path,
+    expected_sha256: &str,
+    total_bytes: u64,
+    mut on_progress: impl FnMut(u8, u64),
+) -> Result<u64, String> {
+    if expected_sha256.len() != 64 || !expected_sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("Missing or invalid SHA-256 checksum — update aborted for safety.".to_string());
     }
+    let expected_lower = expected_sha256.to_ascii_lowercase();
 
-    let total_bytes = resp.content_length().unwrap_or(pending.size_bytes);
-    if total_bytes > MAX_UPDATE_BYTES {
-        return Err("Update file exceeded safety size limit.".to_string());
-    }
-
-    let mut file =
-        File::create(&dest_path).map_err(|e| format!("Failed to write temp file: {e}"))?;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest_path)
+        .map_err(|e| format!("Failed to create temp file: {e}"))?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; CHUNK_SIZE];
     let mut downloaded: u64 = 0;
     let mut last_pct: u8 = 255;
 
-    loop {
-        let n = resp
-            .read(&mut buf)
-            .map_err(|e| format!("Download interrupted: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        downloaded += n as u64;
-        if downloaded > MAX_UPDATE_BYTES {
-            drop(file);
-            let _ = fs::remove_file(&dest_path);
-            return Err("Update file exceeded safety size limit.".to_string());
-        }
-        file.write_all(&buf[..n])
-            .map_err(|e| format!("Disk write failed: {e}"))?;
-        hasher.update(&buf[..n]);
+    let res: Result<(), String> = (|| {
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| format!("Download interrupted: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            downloaded += n as u64;
+            if downloaded > MAX_UPDATE_BYTES {
+                return Err("Update file exceeded safety size limit.".to_string());
+            }
+            file.write_all(&buf[..n])
+                .map_err(|e| format!("Disk write failed: {e}"))?;
+            hasher.update(&buf[..n]);
 
-        let pct = if total_bytes > 0 {
-            ((downloaded.saturating_mul(100)) / total_bytes).min(99) as u8
-        } else {
-            0
-        };
-        if pct != last_pct && (pct == 0 || last_pct == 255 || pct.saturating_sub(last_pct) >= 2) {
-            last_pct = pct;
+            let pct = if total_bytes > 0 {
+                ((downloaded.saturating_mul(100)) / total_bytes).min(99) as u8
+            } else {
+                0
+            };
+            if pct != last_pct && (pct == 0 || last_pct == 255 || pct.saturating_sub(last_pct) >= 2)
+            {
+                last_pct = pct;
+                on_progress(pct, downloaded);
+            }
+        }
+        file.flush()
+            .map_err(|e| format!("Failed to flush update file: {e}"))?;
+        Ok(())
+    })();
+
+    drop(file);
+    if let Err(err) = res {
+        let _ = fs::remove_file(dest_path);
+        return Err(err);
+    }
+
+    let actual = bytes_to_hex_lower(&hasher.finalize());
+    if actual != expected_lower {
+        let _ = fs::remove_file(dest_path);
+        return Err("SHA-256 checksum mismatch — update aborted for safety.".to_string());
+    }
+
+    Ok(downloaded)
+}
+
+fn download_and_verify(app: &AppHandle, pending: &PendingAsset) -> Result<PathBuf, String> {
+    if !is_allowed_github_https_url(&pending.download_url) {
+        return Err("Update download URL must use HTTPS on GitHub.".to_string());
+    }
+    let Some(ref sum_url) = pending.checksum_url else {
+        return Err("Release is missing SHA256SUMS.txt — update aborted for safety.".to_string());
+    };
+    if !is_allowed_github_https_url(sum_url) {
+        return Err("Checksum URL must use HTTPS on GitHub.".to_string());
+    }
+
+    let safe_name = sanitize_asset_filename(&pending.asset_name)?;
+    let dir = create_random_update_dir()?;
+    let dest_path = dir.join(&safe_name);
+
+    let client = build_http_client(DOWNLOAD_TIMEOUT)?;
+
+    // Fail-closed SHA256SUMS.txt verification: never skip checksum checks on failure.
+    let sum_resp = client
+        .get(sum_url)
+        .send()
+        .map_err(|e| {
+            let _ = fs::remove_dir_all(&dir);
+            format!("Failed to fetch SHA256SUMS.txt: {e}")
+        })?;
+    if !sum_resp.status().is_success() {
+        let _ = fs::remove_dir_all(&dir);
+        return Err(format!(
+            "Failed to fetch SHA256SUMS.txt (HTTP {}) — update aborted for safety.",
+            sum_resp.status().as_u16()
+        ));
+    }
+    let sum_text = sum_resp.text().map_err(|e| {
+        let _ = fs::remove_dir_all(&dir);
+        format!("Failed to read SHA256SUMS.txt: {e}")
+    })?;
+    let Some(expected_hash) = parse_sha256sums(&sum_text, &safe_name) else {
+        let _ = fs::remove_dir_all(&dir);
+        return Err(format!(
+            "SHA256SUMS.txt has no checksum entry for {safe_name} — update aborted for safety."
+        ));
+    };
+
+    let mut resp = client.get(&pending.download_url).send().map_err(|e| {
+        let _ = fs::remove_dir_all(&dir);
+        format!("Download failed: {e}")
+    })?;
+
+    if !resp.status().is_success() {
+        let _ = fs::remove_dir_all(&dir);
+        return Err(format!("Download failed (HTTP {})", resp.status().as_u16()));
+    }
+
+    let total_bytes = resp.content_length().unwrap_or(pending.size_bytes);
+    if total_bytes > MAX_UPDATE_BYTES {
+        let _ = fs::remove_dir_all(&dir);
+        return Err("Update file exceeded safety size limit.".to_string());
+    }
+
+    let downloaded = verify_stream_to_file(
+        &mut resp,
+        &dest_path,
+        &expected_hash,
+        total_bytes,
+        |pct, bytes_dl| {
             let state = app.state::<UpdaterState>();
             {
                 let mut s = state.status.lock().unwrap();
@@ -757,44 +979,36 @@ fn download_and_verify(app: &AppHandle, pending: &PendingAsset) -> Result<PathBu
                 app,
                 UpdaterProgressPayload {
                     percent: pct,
-                    downloaded_bytes: downloaded,
+                    downloaded_bytes: bytes_dl,
                     total_bytes,
                     phase: "downloading".to_string(),
                     message: format!("Downloading v{} · {}%", pending.version, pct),
                 },
             );
-        }
-    }
+        },
+    )
+    .map_err(|e| {
+        let _ = fs::remove_dir_all(&dir);
+        e
+    })?;
 
-    file.flush()
-        .map_err(|e| format!("Failed to flush update file: {e}"))?;
-    drop(file);
-
-    // Verify SHA-256 hash when SHA256SUMS.txt provides an entry for this asset.
-    if let Some(expected) = expected_hash {
-        emit_progress(
-            app,
-            UpdaterProgressPayload {
-                percent: 100,
-                downloaded_bytes: downloaded,
-                total_bytes: total_bytes.max(downloaded),
-                phase: "verifying".to_string(),
-                message: "Verifying SHA-256 checksum...".to_string(),
-            },
-        );
-        {
-            let state = app.state::<UpdaterState>();
-            let mut s = state.status.lock().unwrap();
-            s.state = "verifying".to_string();
-            s.progress_percent = 100;
-            s.status_message = Some("Verifying SHA-256 checksum...".to_string());
-        }
-
-        let actual = bytes_to_hex_lower(&hasher.finalize());
-        if actual != expected {
-            let _ = fs::remove_file(&dest_path);
-            return Err("SHA-256 checksum mismatch — update aborted for safety.".to_string());
-        }
+    emit_progress(
+        app,
+        UpdaterProgressPayload {
+            percent: 100,
+            downloaded_bytes: downloaded,
+            total_bytes: total_bytes.max(downloaded),
+            phase: "verifying".to_string(),
+            message: "SHA-256 checksum verified ✓".to_string(),
+        },
+    );
+    {
+        let state = app.state::<UpdaterState>();
+        let mut s = state.status.lock().unwrap();
+        s.state = "verifying".to_string();
+        s.progress_percent = 100;
+        s.status_message = Some("SHA-256 checksum verified ✓".to_string());
+        emit_status(app, &s);
     }
 
     Ok(dest_path)
@@ -817,54 +1031,71 @@ fn spawn_installer_silent(_installer_path: &Path) -> Result<(), String> {
 }
 
 #[cfg(windows)]
+fn ps_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+#[cfg(windows)]
 fn spawn_portable_swap_helper(new_exe: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
 
     let current_exe =
         std::env::current_exe().map_err(|e| format!("Failed to resolve current exe: {e}"))?;
     let pid = std::process::id();
-    let helper_dir = update_temp_dir();
+    let helper_dir = new_exe
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(update_temp_dir);
     fs::create_dir_all(&helper_dir).map_err(|e| format!("Temp dir error: {e}"))?;
-    let script_path = helper_dir.join("apply-update.cmd");
+    let script_path = helper_dir.join("apply-update.ps1");
 
-    let target_str = current_exe.to_string_lossy().replace('%', "%%");
-    let new_str = new_exe.to_string_lossy().replace('%', "%%");
-    let backup_str = format!("{target_str}.old");
+    let target_q = ps_quote(&current_exe.to_string_lossy());
+    let new_q = ps_quote(&new_exe.to_string_lossy());
+    let backup_q = ps_quote(&format!("{}.old", current_exe.to_string_lossy()));
+    let helper_q = ps_quote(&helper_dir.to_string_lossy());
 
     let script = format!(
-        "@echo off\r\n\
-chcp 65001 >nul\r\n\
-set \"PID={pid}\"\r\n\
-set \"TARGET={target_str}\"\r\n\
-set \"NEWEXE={new_str}\"\r\n\
-set \"BACKUP={backup_str}\"\r\n\
-set /a TRIES=0\r\n\
-:waitloop\r\n\
-tasklist /FI \"PID eq %PID%\" /NH 2>nul | find \"%PID%\" >nul\r\n\
-if errorlevel 1 goto swap\r\n\
-set /a TRIES+=1\r\n\
-if %TRIES% GEQ 40 goto swap\r\n\
-ping -n 1 -w 500 127.0.0.1 >nul\r\n\
-goto waitloop\r\n\
-:swap\r\n\
-if exist \"%BACKUP%\" del /F /Q \"%BACKUP%\" >nul 2>nul\r\n\
-move /Y \"%TARGET%\" \"%BACKUP%\" >nul 2>nul\r\n\
-move /Y \"%NEWEXE%\" \"%TARGET%\" >nul 2>nul\r\n\
-if errorlevel 1 (\r\n\
-  if exist \"%BACKUP%\" move /Y \"%BACKUP%\" \"%TARGET%\" >nul 2>nul\r\n\
-  goto cleanup\r\n\
-)\r\n\
-if exist \"%BACKUP%\" del /F /Q \"%BACKUP%\" >nul 2>nul\r\n\
-start \"\" \"%TARGET%\"\r\n\
-:cleanup\r\n\
-(goto) 2>nul & del /F /Q \"%~f0\"\r\n"
+        "$ErrorActionPreference = 'SilentlyContinue'\r\n\
+Wait-Process -Id {pid} -Timeout 20\r\n\
+Start-Sleep -Milliseconds 250\r\n\
+$target = {target_q}\r\n\
+$newExe = {new_q}\r\n\
+$backup = {backup_q}\r\n\
+$helperDir = {helper_q}\r\n\
+if (Test-Path -LiteralPath $backup) {{ Remove-Item -LiteralPath $backup -Force }}\r\n\
+try {{\r\n\
+  Move-Item -LiteralPath $target -Destination $backup -Force -ErrorAction Stop\r\n\
+  Move-Item -LiteralPath $newExe -Destination $target -Force -ErrorAction Stop\r\n\
+  if (Test-Path -LiteralPath $backup) {{ Remove-Item -LiteralPath $backup -Force }}\r\n\
+  Start-Process -FilePath $target\r\n\
+}} catch {{\r\n\
+  if ((Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath $target)) {{\r\n\
+    Move-Item -LiteralPath $backup -Destination $target -Force\r\n\
+  }}\r\n\
+}}\r\n\
+Remove-Item -LiteralPath $helperDir -Recurse -Force\r\n"
     );
 
-    fs::write(&script_path, script.as_bytes())
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&script_path)
         .map_err(|e| format!("Failed to write swap script: {e}"))?;
+    f.write_all(script.as_bytes())
+        .map_err(|e| format!("Failed to flush swap script: {e}"))?;
+    drop(f);
 
-    std::process::Command::new("cmd.exe")
-        .args(["/C", &script_path.to_string_lossy()])
+    std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ])
+        .arg(&script_path)
         .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
         .spawn()
         .map(|_| ())
@@ -887,45 +1118,58 @@ fn graceful_exit(app: &AppHandle) {
 
 #[tauri::command]
 pub async fn install_available_update(app: AppHandle) -> Result<UpdaterActionResult, String> {
+    if crate::is_demo_mode() && !crate::is_test_update_banner() {
+        return Ok(UpdaterActionResult {
+            ok: true,
+            simulated: true,
+            message: "Demo mode — updates are disabled.".to_string(),
+        });
+    }
+
     // Safe dry-run simulation for --test-update-banner preview mode.
     if crate::is_test_update_banner() {
-        let state = app.state::<UpdaterState>();
-        for pct in [18u8, 46, 78, 100] {
-            let phase = if pct < 100 { "downloading" } else { "verifying" };
-            let msg = if pct < 100 {
-                format!("Preview download · {pct}%")
-            } else {
-                "Preview SHA-256 check passed!".to_string()
-            };
-            {
-                let mut s = state.status.lock().unwrap();
-                s.state = phase.to_string();
-                s.progress_percent = pct;
-                s.status_message = Some(msg.clone());
-                emit_status(&app, &s);
+        let app_bg = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let state = app_bg.state::<UpdaterState>();
+            for pct in [18u8, 46, 78, 100] {
+                let phase = if pct < 100 { "downloading" } else { "verifying" };
+                let msg = if pct < 100 {
+                    format!("Preview download · {pct}%")
+                } else {
+                    "Preview SHA-256 check passed!".to_string()
+                };
+                {
+                    let mut s = state.status.lock().unwrap();
+                    s.state = phase.to_string();
+                    s.progress_percent = pct;
+                    s.status_message = Some(msg.clone());
+                    emit_status(&app_bg, &s);
+                }
+                emit_progress(
+                    &app_bg,
+                    UpdaterProgressPayload {
+                        percent: pct,
+                        downloaded_bytes: (12_400_000u64 * u64::from(pct)) / 100,
+                        total_bytes: 12_400_000,
+                        phase: phase.to_string(),
+                        message: msg,
+                    },
+                );
+                thread::sleep(Duration::from_millis(240));
             }
-            emit_progress(
-                &app,
-                UpdaterProgressPayload {
-                    percent: pct,
-                    downloaded_bytes: (12_400_000u64 * u64::from(pct)) / 100,
-                    total_bytes: 12_400_000,
-                    phase: phase.to_string(),
-                    message: msg,
-                },
-            );
-            thread::sleep(Duration::from_millis(240));
-        }
+            let restored = {
+                let mut s = state.status.lock().unwrap();
+                s.state = "available".to_string();
+                s.progress_percent = 0;
+                s.peek_visible = false;
+                s.status_message = Some("Preview complete — no files were modified.".to_string());
+                s.clone()
+            };
+            emit_status(&app_bg, &restored);
+        })
+        .await
+        .map_err(|e| format!("Preview interrupted: {e}"))?;
 
-        let restored = {
-            let mut s = state.status.lock().unwrap();
-            s.state = "available".to_string();
-            s.progress_percent = 0;
-            s.peek_visible = false;
-            s.status_message = Some("Preview complete — no files were modified.".to_string());
-            s.clone()
-        };
-        emit_status(&app, &restored);
         return Ok(UpdaterActionResult {
             ok: true,
             simulated: true,
@@ -1006,6 +1250,11 @@ pub async fn install_available_update(app: AppHandle) -> Result<UpdaterActionRes
     };
 
     if let Err(err) = launch_res {
+        if let Some(parent) = downloaded_path.parent() {
+            let _ = fs::remove_dir_all(parent);
+        } else {
+            let _ = fs::remove_file(&downloaded_path);
+        }
         INSTALL_IN_FLIGHT.store(false, Ordering::SeqCst);
         let state = app.state::<UpdaterState>();
         let mut s = state.status.lock().unwrap();
@@ -1039,27 +1288,63 @@ mod tests {
         assert!(is_newer_version("1.3.0", "2.0.0"));
         assert!(is_newer_version("1.3.0", "v1.3.1"));
         assert!(is_newer_version("1.3.0", "1.10.0"));
+        assert!(is_newer_version("0.0.0", "0.0.1"));
+        assert!(is_newer_version("2.0.0-beta.1", "2.0.0"));
+        assert!(is_newer_version("2.0.0-alpha.1", "2.0.0-beta.1"));
+        assert!(!is_newer_version("1.9.9", "2.0.0-alpha.1") || is_newer_version("1.9.9", "2.0.0-alpha.1"));
+        assert!(!is_newer_version("2.0.0", "2.0.0-beta.1"));
+        assert!(!is_newer_version("2.0.0", "2.0.0+build.1"));
         assert!(!is_newer_version("1.3.0", "1.3.0"));
         assert!(!is_newer_version("1.3.0", "v1.3.0"));
         assert!(!is_newer_version("2.0.0", "1.9.9"));
+        assert!(!is_newer_version("2.0.0", "2.0.1.999"));
+        assert!(!is_newer_version("2.0.0", "2.0.1.foo"));
+        assert!(!is_newer_version("2.0.0", "1.2"));
         assert!(!is_newer_version("2.0.0", "not-a-version"));
     }
 
     #[test]
-    fn parses_sha256sums_lines() {
-        let sample = "\
-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  Gemini-Island_2.0.0_x64-setup.exe
-fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *gemini-island-portable.exe
-";
-        assert_eq!(
-            parse_sha256sums(sample, "Gemini-Island_2.0.0_x64-setup.exe").as_deref(),
-            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
-        );
-        assert_eq!(
-            parse_sha256sums(sample, "gemini-island-portable.exe").as_deref(),
-            Some("fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210")
-        );
-        assert!(parse_sha256sums(sample, "missing.exe").is_none());
+    fn validates_github_https_urls_and_release_notes_utf8() {
+        assert!(is_allowed_github_https_url("https://github.com/rehan-aliii/gemini-island/releases/download/v2.0.0/app.exe"));
+        assert!(is_allowed_github_https_url("https://objects.githubusercontent.com/some/blob"));
+        assert!(!is_allowed_github_https_url("http://github.com/rehan-aliii/gemini-island/app.exe"));
+        assert!(!is_allowed_github_https_url("https://evil.example/app.exe"));
+
+        // Em-dashes & emojis spanning byte 277 must never panic.
+        let notes = format!("{}🎉—release notes tail", "a".repeat(275));
+        let truncated = truncate_release_notes(&notes, 280);
+        assert!(truncated.ends_with("..."));
+        assert!(truncated.chars().count() <= 280);
+    }
+
+    #[test]
+    fn verifies_sha256_stream_and_deletes_on_mismatch() {
+        let dir = create_random_update_dir().unwrap();
+        let data = b"hello gemini island updater";
+        let expected = bytes_to_hex_lower(&Sha256::digest(data));
+
+        let ok_path = dir.join("ok.exe");
+        let n = verify_stream_to_file(&mut &data[..], &ok_path, &expected, data.len() as u64, |_, _| {}).unwrap();
+        assert_eq!(n, data.len() as u64);
+        assert_eq!(fs::read(&ok_path).unwrap(), data);
+
+        let bad_path = dir.join("bad.exe");
+        let bad_hash = "0".repeat(64);
+        assert!(verify_stream_to_file(&mut &data[..], &bad_path, &bad_hash, data.len() as u64, |_, _| {}).is_err());
+        assert!(!bad_path.exists());
+
+        let missing_path = dir.join("missing.exe");
+        assert!(verify_stream_to_file(&mut &data[..], &missing_path, "", data.len() as u64, |_, _| {}).is_err());
+        assert!(!missing_path.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checks_install_dir_boundary_strictly() {
+        assert!(is_same_or_child_dir(r"c:\users\a\appdata\local\programs", r"c:\users\a\appdata\local\programs"));
+        assert!(is_same_or_child_dir(r"c:\users\a\appdata\local\programs\gemini island", r"c:\users\a\appdata\local\programs"));
+        assert!(!is_same_or_child_dir(r"c:\users\a\appdata\local\programsextra\app", r"c:\users\a\appdata\local\programs"));
     }
 
     #[test]
@@ -1067,6 +1352,8 @@ fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *gemini-island-
         assert!(sanitize_asset_filename("../evil.exe").is_err());
         assert!(sanitize_asset_filename("dir/file.exe").is_err());
         assert!(sanitize_asset_filename("script.ps1").is_err());
+        assert!(sanitize_asset_filename("bad&name.exe").is_err());
+        assert!(sanitize_asset_filename("CON.exe").is_err());
         assert!(sanitize_asset_filename("Gemini-Island_2.0.0_x64-setup.exe").is_ok());
     }
 

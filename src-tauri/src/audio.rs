@@ -246,9 +246,32 @@ mod wasapi {
             .map(|m| m.percent)
     }
 
+    struct ComInitGuard {
+        should_uninit: bool,
+    }
+
+    impl ComInitGuard {
+        fn new() -> Self {
+            let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            Self {
+                should_uninit: hr.is_ok(),
+            }
+        }
+    }
+
+    impl Drop for ComInitGuard {
+        fn drop(&mut self) {
+            if self.should_uninit {
+                unsafe {
+                    windows::Win32::System::Com::CoUninitialize();
+                }
+            }
+        }
+    }
+
     pub fn read_system_snapshot(boost_override: Option<u32>) -> Option<AudioSnapshot> {
+        let _com = ComInitGuard::new();
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let ep = open_default_endpoint()?;
             let scalar = ep.volume.GetMasterVolumeLevelScalar().ok()?;
             let muted = ep.volume.GetMute().ok()?.as_bool();
@@ -283,8 +306,8 @@ mod wasapi {
     }
 
     pub fn write_system_volume(percent: u32, cached_battery: Option<u8>) -> Option<AudioSnapshot> {
+        let _com = ComInitGuard::new();
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let ep = open_default_endpoint()?;
             let requested = percent.min(MAX_VOLUME_PERCENT);
 
@@ -328,8 +351,8 @@ mod wasapi {
     }
 
     pub fn write_toggle_mute(current_boost: Option<u32>, cached_battery: Option<u8>) -> Option<AudioSnapshot> {
+        let _com = ComInitGuard::new();
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let ep = open_default_endpoint()?;
             let cur_muted = ep.volume.GetMute().ok().map(|b| b.as_bool()).unwrap_or(false);
             let next_muted = !cur_muted;
@@ -524,7 +547,12 @@ mod wasapi {
                     if should_stream {
                         is_active_loop = true;
 
-                        let target_peak = raw_peak.powf(0.72).clamp(0.0, 1.0);
+                        let safe_peak = if raw_peak.is_finite() {
+                            raw_peak.clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let target_peak = safe_peak.powf(0.72).clamp(0.0, 1.0);
                         if target_peak > smoothed_peak {
                             smoothed_peak = smoothed_peak * 0.35 + target_peak * 0.65;
                         } else {
@@ -589,6 +617,9 @@ pub fn start_audio_monitor(app: &AppHandle) {
 
 #[tauri::command]
 pub fn get_audio_state(state: State<'_, AudioState>) -> AudioSnapshot {
+    if crate::is_demo_mode() {
+        return state.inner.lock().unwrap().clone();
+    }
     #[cfg(target_os = "windows")]
     {
         let current_pct = state.inner.lock().unwrap().volume_percent;
@@ -604,13 +635,15 @@ pub fn get_audio_state(state: State<'_, AudioState>) -> AudioSnapshot {
 #[tauri::command]
 pub fn set_volume(percent: u32, state: State<'_, AudioState>) -> AudioSnapshot {
     let clamped = percent.min(MAX_VOLUME_PERCENT);
-    #[cfg(target_os = "windows")]
-    {
-        let cached_bt = state.inner.lock().unwrap().audio_device_battery;
-        if let Some(live) = wasapi::write_system_volume(clamped, cached_bt) {
-            let mut inner = state.inner.lock().unwrap();
-            *inner = live.clone();
-            return live;
+    if !crate::is_demo_mode() {
+        #[cfg(target_os = "windows")]
+        {
+            let cached_bt = state.inner.lock().unwrap().audio_device_battery;
+            if let Some(live) = wasapi::write_system_volume(clamped, cached_bt) {
+                let mut inner = state.inner.lock().unwrap();
+                *inner = live.clone();
+                return live;
+            }
         }
     }
     let mut inner = state.inner.lock().unwrap();
@@ -634,16 +667,18 @@ pub fn set_volume(percent: u32, state: State<'_, AudioState>) -> AudioSnapshot {
 
 #[tauri::command]
 pub fn toggle_mute(state: State<'_, AudioState>) -> AudioSnapshot {
-    #[cfg(target_os = "windows")]
-    {
-        let (current_pct, cached_bt) = {
-            let g = state.inner.lock().unwrap();
-            (g.volume_percent, g.audio_device_battery)
-        };
-        if let Some(live) = wasapi::write_toggle_mute(Some(current_pct), cached_bt) {
-            let mut inner = state.inner.lock().unwrap();
-            *inner = live.clone();
-            return live;
+    if !crate::is_demo_mode() {
+        #[cfg(target_os = "windows")]
+        {
+            let (current_pct, cached_bt) = {
+                let g = state.inner.lock().unwrap();
+                (g.volume_percent, g.audio_device_battery)
+            };
+            if let Some(live) = wasapi::write_toggle_mute(Some(current_pct), cached_bt) {
+                let mut inner = state.inner.lock().unwrap();
+                *inner = live.clone();
+                return live;
+            }
         }
     }
     let mut inner = state.inner.lock().unwrap();

@@ -158,13 +158,13 @@ export function useTaskReminders({
       ...prev,
       nextRemindAt: prev.enabled ? nextAt : null,
     }));
-    if (isTauriEnv()) {
+    if (isTauriEnv() && !demoMode) {
       void ipc
         .snoozeTaskReminders()
         .then(setPrefs)
         .catch(() => {});
     }
-  }, []);
+  }, [demoMode]);
 
   // Gentle 15s auto-dismiss if untouched (resets timer for another full interval).
   useEffect(() => {
@@ -192,13 +192,13 @@ export function useTaskReminders({
       enabled,
       nextRemindAt: nextAt,
     }));
-    if (isTauriEnv()) {
+    if (isTauriEnv() && !demoMode) {
       void ipc
         .setTaskRemindersEnabled(enabled)
         .then(setPrefs)
         .catch(() => {});
     }
-  }, []);
+  }, [demoMode]);
 
   const setIntervalMinutes = useCallback((minutes: number) => {
     const clamped = Math.max(1, Math.min(1440, Math.round(minutes)));
@@ -213,13 +213,13 @@ export function useTaskReminders({
       intervalMinutes: clamped,
       nextRemindAt: nextAt,
     }));
-    if (isTauriEnv()) {
+    if (isTauriEnv() && !demoMode) {
       void ipc
         .setTaskReminderInterval(clamped)
         .then(setPrefs)
         .catch(() => {});
     }
-  }, []);
+  }, [demoMode]);
 
   const toggleTaskMute = useCallback((taskId: string) => {
     setPrefs((prev) => {
@@ -229,13 +229,13 @@ export function useTaskReminders({
         : [...prev.mutedTaskIds, taskId];
       return { ...prev, mutedTaskIds };
     });
-    if (isTauriEnv()) {
+    if (isTauriEnv() && !demoMode) {
       void ipc
         .toggleTaskReminderMute(taskId)
         .then(setPrefs)
         .catch(() => {});
     }
-  }, []);
+  }, [demoMode]);
 
   const isTaskMuted = useCallback(
     (taskId: string) => mutedSet.has(taskId),

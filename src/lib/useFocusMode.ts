@@ -202,20 +202,6 @@ export function useFocusMode(demoMode = false): FocusModeController {
   }, [persisted, demoMode]);
 
   useEffect(() => {
-    if (!demoMode || demoSeededRef.current) return;
-    demoSeededRef.current = true;
-    setClasses(DEMO_CLASSES);
-    setSand(DEMO_SAND);
-    setPersisted({
-      dateKey: todayKey(),
-      todaySeconds: 7800,
-      waterCount: 4,
-      settings: { ...DEFAULT_SETTINGS },
-      extracurriculars: DEMO_EXTRACURRICULARS,
-    });
-  }, [demoMode]);
-
-  useEffect(() => {
     return () => window.clearTimeout(pourTimerRef.current);
   }, []);
 
@@ -266,24 +252,53 @@ export function useFocusMode(demoMode = false): FocusModeController {
 
   // Load cached classes once on startup.
   useEffect(() => {
+    if (!demoMode) {
+      if (demoSeededRef.current) {
+        demoSeededRef.current = false;
+        setPersisted(loadPersisted());
+        if (isTauriEnv()) {
+          void ipc.loadFocusSand().then(setSand).catch(() => {});
+          void refreshClasses(false);
+        }
+      }
+      return;
+    }
+    if (demoSeededRef.current) return;
+    demoSeededRef.current = true;
+    setClasses(DEMO_CLASSES);
+    setSand(DEMO_SAND);
+    setPersisted({
+      dateKey: todayKey(),
+      todaySeconds: 7800,
+      waterCount: 4,
+      settings: { ...DEFAULT_SETTINGS },
+      extracurriculars: DEMO_EXTRACURRICULARS,
+    });
+  }, [demoMode, refreshClasses]);
+
+  useEffect(() => {
     if (demoMode) return;
     void refreshClasses(false);
   }, [refreshClasses, demoMode]);
 
+  const classesRef = useRef(classes);
+  classesRef.current = classes;
+
   const hideClass = useCallback((id: string) => {
+    const hiddenItem = classesRef.current.find((c) => c.id === id);
     setClasses((prev) => {
       const next = prev.map((c) => (c.id === id ? { ...c, hidden: true } : c));
-      if (isTauriEnv()) void ipc.saveLockInClasses(next);
+      if (isTauriEnv() && !demoMode) void ipc.saveLockInClasses(next);
       return next;
     });
-    setActiveTag((cur) => {
-      const hiddenItem = classes.find((c) => c.id === id);
-      if (hiddenItem && cur.category === "class" && cur.label === hiddenItem.title) {
-        return GENERAL_FOCUS_TAG;
-      }
-      return cur;
-    });
-  }, [classes]);
+    if (hiddenItem) {
+      setActiveTag((cur) =>
+        cur.category === "class" && cur.label === hiddenItem.title
+          ? GENERAL_FOCUS_TAG
+          : cur,
+      );
+    }
+  }, [demoMode]);
 
   const addCustomClass = useCallback((rawTitle: string) => {
     const title = rawTitle.trim();
@@ -306,10 +321,10 @@ export function useFocusMode(demoMode = false): FocusModeController {
           },
         ].sort((a, b) => a.title.toLowerCase().localeCompare(b.title.toLowerCase()));
       }
-      if (isTauriEnv()) void ipc.saveLockInClasses(next);
+      if (isTauriEnv() && !demoMode) void ipc.saveLockInClasses(next);
       return next;
     });
-  }, []);
+  }, [demoMode]);
 
   const addExtracurricular = useCallback((rawTitle: string) => {
     const title = rawTitle.trim();
@@ -359,10 +374,10 @@ export function useFocusMode(demoMode = false): FocusModeController {
   const resetSand = useCallback(() => {
     setSand(EMPTY_SAND);
     setPouringEvent(null);
-    if (isTauriEnv()) {
+    if (isTauriEnv() && !demoMode) {
       void ipc.resetFocusSand().then(setSand);
     }
-  }, []);
+  }, [demoMode]);
 
   // Single 1-second timer that runs ONLY while Locked In and not paused (0% idle bloat).
   useEffect(() => {
@@ -379,6 +394,7 @@ export function useFocusMode(demoMode = false): FocusModeController {
             waterCount: 0,
             settings: prev.settings,
             extracurriculars: prev.extracurriculars,
+            classStartDate: prev.classStartDate,
           };
         }
         return {
@@ -485,7 +501,7 @@ export function useFocusMode(demoMode = false): FocusModeController {
         };
       });
 
-      if (isTauriEnv()) {
+      if (isTauriEnv() && !demoMode) {
         void ipc
           .recordFocusSandSession(tag.label, tag.category, tag.color, elapsed)
           .then(setSand)
@@ -494,7 +510,7 @@ export function useFocusMode(demoMode = false): FocusModeController {
       return { saved: true, seconds: elapsed };
     }
     return { saved: false, seconds: elapsed };
-  }, []);
+  }, [demoMode]);
 
   const logWater = useCallback(() => {
     setPersisted((prev) => ({

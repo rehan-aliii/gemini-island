@@ -63,7 +63,8 @@ pub struct CalendarAgenda {
     pub auth_error: Option<String>,
     pub sync_error: Option<String>,
     pub saved_client_id: Option<String>,
-    pub saved_client_secret: Option<String>,
+    #[serde(default)]
+    pub has_saved_client_secret: bool,
     pub next_event_label: String,
     pub today_date: String,
     pub week_start: String,
@@ -115,7 +116,7 @@ struct CalendarInner {
 #[derive(Clone)]
 pub struct CalendarState {
     inner: Arc<Mutex<CalendarInner>>,
-    auth_cancel: Arc<AtomicBool>,
+    auth_cancel: Arc<Mutex<Arc<AtomicBool>>>,
 }
 
 impl Default for CalendarState {
@@ -156,7 +157,7 @@ impl Default for CalendarState {
                 },
                 last_synced_at: None,
             })),
-            auth_cancel: Arc::new(AtomicBool::new(false)),
+            auth_cancel: Arc::new(Mutex::new(Arc::new(AtomicBool::new(false)))),
         }
     }
 }
@@ -183,7 +184,11 @@ impl CalendarInner {
             auth_error: self.auth_error.clone(),
             sync_error: self.sync_error.clone(),
             saved_client_id: self.saved_client_id.clone(),
-            saved_client_secret: self.saved_client_secret.clone(),
+            has_saved_client_secret: self
+                .saved_client_secret
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false),
             next_event_label,
             today_date,
             week_start: self.week_start.clone(),
@@ -315,7 +320,7 @@ fn save_credentials(creds: &StoredCredentials) -> Result<(), String> {
     #[cfg(not(target_os = "windows"))]
     let data = json;
 
-    fs::write(&path, data).map_err(|e| format!("Failed to write credentials: {e}"))
+    crate::window::write_atomic(&path, &data).map_err(|e| format!("Failed to write credentials: {e}"))
 }
 
 fn load_credentials() -> Option<StoredCredentials> {
@@ -921,12 +926,13 @@ pub fn get_gmail_access_token(state: &CalendarState) -> GmailAuthStatus {
         };
     }
 
-    // Legacy DPAPI token with no stored scope: query tokeninfo once to verify and cache scope.
-    let info_url = format!(
-        "https://oauth2.googleapis.com/tokeninfo?access_token={}",
-        url::form_urlencoded::byte_serialize(token.as_bytes()).collect::<String>()
-    );
-    if let Ok(resp) = client.get(&info_url).send() {
+    // Legacy DPAPI token with no stored scope: query tokeninfo via POST form body (not URL query).
+    if let Ok(resp) = client
+        .post("https://oauth2.googleapis.com/tokeninfo")
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(encode_form(&[("access_token", &token)]))
+        .send()
+    {
         if resp.status().is_success() {
             if let Ok(val) = resp.json::<serde_json::Value>() {
                 if let Some(scope_str) = val.get("scope").and_then(|v| v.as_str()) {
@@ -1258,7 +1264,7 @@ h1{{margin:0 0 8px;font-size:18px;letter-spacing:-.02em}}p{{margin:0;font-size:1
 </style></head><body><div class="card"><div class="dot"></div><h1>{title}</h1><p>{subtitle}</p></div></body></html>"#
     );
     format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
         body.len(),
         body
     )
@@ -1269,6 +1275,7 @@ fn run_oauth_loopback(
     state: CalendarState,
     client_id: String,
     client_secret: String,
+    cancel_flag: Arc<AtomicBool>,
 ) {
     let finish_err = |msg: String| {
         let mut inner = state.inner.lock().unwrap();
@@ -1329,7 +1336,7 @@ fn run_oauth_loopback(
     let mut auth_code: Option<String> = None;
 
     while Instant::now() < deadline {
-        if state.auth_cancel.load(Ordering::Relaxed) {
+        if cancel_flag.load(Ordering::Relaxed) {
             let mut inner = state.inner.lock().unwrap();
             inner.auth_in_progress = false;
             drop(inner);
@@ -1483,12 +1490,30 @@ fn run_oauth_loopback(
         scope: token_resp.scope.unwrap_or_default(),
     };
 
+    // Abort without writing credentials if user cancelled or disconnected mid-exchange.
+    {
+        let mut inner = state.inner.lock().unwrap();
+        if cancel_flag.load(Ordering::Relaxed) {
+            inner.auth_in_progress = false;
+            drop(inner);
+            let _ = app.emit("calendar-updated", ());
+            return;
+        }
+    }
+
     if let Err(e) = save_credentials(&creds) {
         return finish_err(e);
     }
 
     let week_start = {
         let mut inner = state.inner.lock().unwrap();
+        if cancel_flag.load(Ordering::Relaxed) {
+            delete_credentials();
+            inner.auth_in_progress = false;
+            drop(inner);
+            let _ = app.emit("calendar-updated", ());
+            return;
+        }
         inner.creds = Some(creds);
         inner.saved_client_id = Some(client_id);
         inner.saved_client_secret = Some(client_secret);
@@ -1554,8 +1579,17 @@ pub fn start_google_sign_in(
     app: AppHandle,
     state: State<'_, CalendarState>,
 ) -> CalendarAgenda {
+    if crate::is_demo_mode() {
+        return state.inner.lock().unwrap().snapshot();
+    }
     let cid = client_id.trim().to_string();
-    let csec = client_secret.trim().to_string();
+    let mut csec = client_secret.trim().to_string();
+    if csec.is_empty() {
+        // Reuse stored secret on disk if user only kept/edited Client ID.
+        if let Some(existing) = state.inner.lock().unwrap().saved_client_secret.clone() {
+            csec = existing;
+        }
+    }
 
     if cid.is_empty() || csec.is_empty() {
         let mut inner = state.inner.lock().unwrap();
@@ -1563,9 +1597,13 @@ pub fn start_google_sign_in(
         return inner.snapshot();
     }
 
-    state.auth_cancel.store(true, Ordering::SeqCst);
-    thread::sleep(Duration::from_millis(60));
-    state.auth_cancel.store(false, Ordering::SeqCst);
+    // Per-flow cancel token prevents stale listeners from waking up after a reset.
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut cur = state.auth_cancel.lock().unwrap();
+        cur.store(true, Ordering::SeqCst);
+        *cur = Arc::clone(&cancel_flag);
+    }
 
     let snapshot = {
         let mut inner = state.inner.lock().unwrap();
@@ -1580,7 +1618,7 @@ pub fn start_google_sign_in(
     let app_handle = app.clone();
     thread::Builder::new()
         .name("calendar-oauth".into())
-        .spawn(move || run_oauth_loopback(app_handle, cal_state, cid, csec))
+        .spawn(move || run_oauth_loopback(app_handle, cal_state, cid, csec, cancel_flag))
         .ok();
 
     snapshot
@@ -1615,7 +1653,7 @@ pub fn reconnect_google_for_gmail(
 
 #[tauri::command]
 pub fn cancel_google_sign_in(state: State<'_, CalendarState>) -> CalendarAgenda {
-    state.auth_cancel.store(true, Ordering::SeqCst);
+    state.auth_cancel.lock().unwrap().store(true, Ordering::SeqCst);
     let mut inner = state.inner.lock().unwrap();
     inner.auth_in_progress = false;
     inner.snapshot()
@@ -1623,9 +1661,11 @@ pub fn cancel_google_sign_in(state: State<'_, CalendarState>) -> CalendarAgenda 
 
 #[tauri::command]
 pub fn disconnect_google_calendar(state: State<'_, CalendarState>) -> CalendarAgenda {
-    state.auth_cancel.store(true, Ordering::SeqCst);
-    delete_credentials();
-    delete_oauth_client();
+    state.auth_cancel.lock().unwrap().store(true, Ordering::SeqCst);
+    if !crate::is_demo_mode() {
+        delete_credentials();
+        delete_oauth_client();
+    }
     let mut inner = state.inner.lock().unwrap();
     inner.creds = None;
     inner.saved_client_id = None;
@@ -1853,11 +1893,17 @@ pub async fn delete_calendar_task(
 
 #[tauri::command]
 pub fn open_external_url(url: String) -> Result<(), String> {
+    if crate::is_demo_mode() {
+        return Ok(());
+    }
     let trimmed = url.trim();
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return Err("Invalid URL.".into());
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
         return Err("Only http/https links can be opened.".into());
     }
-    open_system_browser(trimmed)
+    open_system_browser(parsed.as_str())
 }
 
 /// Optional gentle background sync on startup if credentials are already saved.

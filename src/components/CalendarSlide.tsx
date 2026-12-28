@@ -124,13 +124,12 @@ export function CalendarSlide({
   onTaskCompleted,
 }: CalendarSlideProps) {
   const [clientId, setClientId] = useState(agenda.savedClientId ?? "");
-  const [clientSecret, setClientSecret] = useState(agenda.savedClientSecret ?? "");
+  const [clientSecret, setClientSecret] = useState("");
   const [selectedDate, setSelectedDate] = useState(agenda.todayDate);
   const [draft, setDraft] = useState("");
   const [intervalMenuOpen, setIntervalMenuOpen] = useState(false);
   const [customMinDraft, setCustomMinDraft] = useState("");
   const prefilledClientIdRef = useRef(Boolean(agenda.savedClientId));
-  const prefilledClientSecretRef = useRef(Boolean(agenda.savedClientSecret));
 
   useEffect(() => {
     if (!prefilledClientIdRef.current && agenda.savedClientId) {
@@ -138,13 +137,6 @@ export function CalendarSlide({
       setClientId(agenda.savedClientId);
     }
   }, [agenda.savedClientId]);
-
-  useEffect(() => {
-    if (!prefilledClientSecretRef.current && agenda.savedClientSecret) {
-      prefilledClientSecretRef.current = true;
-      setClientSecret(agenda.savedClientSecret);
-    }
-  }, [agenda.savedClientSecret]);
 
   const currentWeekStart = useMemo(
     () => weekStartSunday(agenda.todayDate),

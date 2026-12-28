@@ -228,7 +228,7 @@ function makeInitialAgenda(): CalendarAgenda {
     authError: null,
     syncError: null,
     savedClientId: null,
-    savedClientSecret: null,
+    hasSavedClientSecret: false,
     nextEventLabel: "Calendar",
     todayDate,
     weekStart: weekStartSunday(todayDate),
@@ -425,10 +425,13 @@ export function Island() {
   const [phoneStatusMessage, setPhoneStatusMessage] = useState("");
   const [phoneRemainingSecs, setPhoneRemainingSecs] = useState(90);
   const [phoneReceivedFilesCount, setPhoneReceivedFilesCount] = useState(0);
+  const [phoneReceivedPaths, setPhoneReceivedPaths] = useState<string[]>([]);
+  const [phoneLastReceivedKind, setPhoneLastReceivedKind] = useState<"files" | "text" | null>(null);
   const [phoneReceivedText, setPhoneReceivedText] = useState<{
     text: string;
     isUrl: boolean;
   } | null>(null);
+  const [dragActive, setDragActive] = useState(false);
   const phoneSessionRef = useRef<PhoneTransferSession | null>(null);
   phoneSessionRef.current = phoneSession;
   const phoneStatusRef = useRef(phoneStatus);
@@ -436,6 +439,14 @@ export function Island() {
   const phoneModeRef = useRef(phoneMode);
   phoneModeRef.current = phoneMode;
   const phoneCountdownRef = useRef<number | undefined>(undefined);
+  const phoneDeadlineMsRef = useRef<number>(0);
+  const phoneReqIdRef = useRef(0);
+  const phoneReceiveInFlightRef = useRef(false);
+  const trayStageBeforeDragRef = useRef<TrayStage>("empty");
+  const preferencesRef = useRef(preferences);
+  preferencesRef.current = preferences;
+  const prefsReqIdRef = useRef(0);
+  const prefsSaveTimerRef = useRef<number | undefined>(undefined);
 
   // Unified Task Reminders brief happy blink hold on peek completion
   const [peekHappyHold, setPeekHappyHold] = useState(false);
@@ -698,8 +709,10 @@ export function Island() {
   const canReminderPeek =
     !expanded &&
     !onboardingActive &&
+    !fullscreenHidden &&
+    !focus.lockedIn &&
     !volPopoverOpen &&
-    !dragActiveRef.current &&
+    !dragActive &&
     !(focus.lockedIn && focus.activeNudge);
   const handleCompleteTaskById = useCallback((id: string) => {
     if (isTauriEnv() && !demoMode) {
@@ -758,7 +771,10 @@ export function Island() {
   const isCalendarExpanded =
     expanded && !editingPosition && activeSlide === "calendar";
   const isReminderPeek =
-    !expanded && !focus.lockedIn && (reminders.isPeeking || peekHappyHold);
+    !expanded &&
+    !fullscreenHidden &&
+    !focus.lockedIn &&
+    (reminders.isPeeking || peekHappyHold);
   const isUpdaterBusy =
     updaterStatus?.state === "downloading" ||
     updaterStatus?.state === "verifying" ||
@@ -932,6 +948,7 @@ export function Island() {
       window.clearTimeout(pluggedInTimerRef.current);
       window.clearTimeout(drowsyTimerRef.current);
       window.clearTimeout(volumeReactTimerRef.current);
+      window.clearTimeout(prefsSaveTimerRef.current);
       if (trayRafRef.current !== undefined) cancelAnimationFrame(trayRafRef.current);
     };
   }, []);
@@ -1281,7 +1298,7 @@ export function Island() {
     }
   }, [refreshBackdrop]);
 
-  // 1-second countdown bar for active local QR phone transfer server
+  // Wall-clock countdown bar for active local QR phone transfer server (zero timer drift)
   useEffect(() => {
     window.clearInterval(phoneCountdownRef.current);
     phoneCountdownRef.current = undefined;
@@ -1289,24 +1306,36 @@ export function Island() {
       phoneStatus === "ready" ||
       phoneStatus === "connected" ||
       (phoneSession?.kind === "receive" && phoneStatus === "completed");
-    if (trayStage !== "phone_qr" || !phoneSession || !isActive) {
+    if (
+      !expanded ||
+      activeSlide !== "tray" ||
+      trayStage !== "phone_qr" ||
+      !phoneSession ||
+      !isActive
+    ) {
       return;
     }
-    phoneCountdownRef.current = window.setInterval(() => {
-      setPhoneRemainingSecs((prev) => {
-        if (prev <= 1) {
-          window.clearInterval(phoneCountdownRef.current);
-          phoneCountdownRef.current = undefined;
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
+    if (phoneDeadlineMsRef.current <= Date.now()) {
+      phoneDeadlineMsRef.current = Date.now() + phoneSession.expiresInSecs * 1000;
+    }
+    const tick = () => {
+      const rem = Math.max(
+        0,
+        Math.ceil((phoneDeadlineMsRef.current - Date.now()) / 1000),
+      );
+      setPhoneRemainingSecs(rem);
+      if (rem <= 0) {
+        window.clearInterval(phoneCountdownRef.current);
+        phoneCountdownRef.current = undefined;
+      }
+    };
+    tick();
+    phoneCountdownRef.current = window.setInterval(tick, 500);
     return () => {
       window.clearInterval(phoneCountdownRef.current);
       phoneCountdownRef.current = undefined;
     };
-  }, [trayStage, phoneSession, phoneStatus]);
+  }, [expanded, activeSlide, trayStage, phoneSession, phoneStatus]);
 
   const stopTrayTimers = useCallback(() => {
     window.clearTimeout(trayStageTimerRef.current);
@@ -1320,6 +1349,9 @@ export function Island() {
   }, []);
 
   const stopPhoneTransferQuiet = useCallback(() => {
+    phoneReqIdRef.current += 1;
+    phoneReceiveInFlightRef.current = false;
+    phoneDeadlineMsRef.current = 0;
     window.clearInterval(phoneCountdownRef.current);
     phoneCountdownRef.current = undefined;
     if (isTauriEnv() && phoneSessionRef.current && !phoneSessionRef.current.demo) {
@@ -1329,6 +1361,8 @@ export function Island() {
     setPhoneStatus("ready");
     setPhoneStatusMessage("");
     setPhoneReceivedFilesCount(0);
+    setPhoneReceivedPaths([]);
+    setPhoneLastReceivedKind(null);
     setPhoneReceivedText(null);
   }, []);
 
@@ -1336,12 +1370,15 @@ export function Island() {
     (session: PhoneTransferSession) => {
       stopTrayTimers();
       setTrayError(null);
+      phoneDeadlineMsRef.current = Date.now() + session.expiresInSecs * 1000;
       setPhoneSession(session);
       setPhoneMode(session.kind === "receive" ? "receive" : "send");
       setPhoneStatus("ready");
       setPhoneStatusMessage("");
       setPhoneRemainingSecs(session.expiresInSecs);
       setPhoneReceivedFilesCount(0);
+      setPhoneReceivedPaths([]);
+      setPhoneLastReceivedKind(null);
       setPhoneReceivedText(null);
       setActiveSlide("tray");
       setTrayStage("phone_qr");
@@ -1352,15 +1389,25 @@ export function Island() {
   );
 
   const handleReceiveFromPhone = useCallback(() => {
-    if (!isTauriEnv()) return;
+    if (!isTauriEnv() || phoneReceiveInFlightRef.current) return;
+    stopTrayTimers();
+    const reqId = ++phoneReqIdRef.current;
+    phoneReceiveInFlightRef.current = true;
     suppressBlurUntilRef.current = Date.now() + 800;
     setPhoneMode("receive");
     void ipc
       .startPhoneReceive()
       .then((session) => {
+        if (phoneReqIdRef.current !== reqId) {
+          if (!session.demo) void ipc.stopPhoneTransfer().catch(() => {});
+          return;
+        }
+        phoneReceiveInFlightRef.current = false;
         activatePhoneSession(session);
       })
       .catch((err) => {
+        if (phoneReqIdRef.current !== reqId) return;
+        phoneReceiveInFlightRef.current = false;
         setTrayError({
           kind: "phone_transfer",
           headline: "Couldn't start receive server",
@@ -1368,11 +1415,14 @@ export function Island() {
         });
         setTrayStage("error");
       });
-  }, [activatePhoneSession]);
+  }, [activatePhoneSession, stopTrayTimers]);
 
   const handleSwitchPhoneMode = useCallback(
     (mode: "send" | "receive") => {
-      if (mode === phoneModeRef.current && (mode === "send" || phoneSessionRef.current)) {
+      if (
+        mode === phoneModeRef.current &&
+        (mode === "send" || phoneSessionRef.current || phoneReceiveInFlightRef.current)
+      ) {
         return;
       }
       if (mode === "receive") {
@@ -1382,12 +1432,18 @@ export function Island() {
       stopPhoneTransferQuiet();
       setPhoneMode("send");
       if (stagedFilesRef.current.length > 0 && isTauriEnv()) {
+        const reqId = ++phoneReqIdRef.current;
         void ipc
           .startPhoneTransferFiles(stagedFilesRef.current.map((f) => f.path))
           .then((session) => {
+            if (phoneReqIdRef.current !== reqId) {
+              if (!session.demo) void ipc.stopPhoneTransfer().catch(() => {});
+              return;
+            }
             activatePhoneSession(session);
           })
           .catch((err) => {
+            if (phoneReqIdRef.current !== reqId) return;
             setTrayError({
               kind: "phone_transfer",
               headline: "Couldn't start phone transfer",
@@ -1436,13 +1492,20 @@ export function Island() {
     (overrideFiles?: TrayFileItem[]) => {
       const files = overrideFiles ?? stagedFilesRef.current;
       if (files.length === 0 || !isTauriEnv()) return;
+      stopTrayTimers();
+      const reqId = ++phoneReqIdRef.current;
       suppressBlurUntilRef.current = Date.now() + 800;
       void ipc
         .startPhoneTransferFiles(files.map((f) => f.path))
         .then((session) => {
+          if (phoneReqIdRef.current !== reqId) {
+            if (!session.demo) void ipc.stopPhoneTransfer().catch(() => {});
+            return;
+          }
           activatePhoneSession(session);
         })
         .catch((err) => {
+          if (phoneReqIdRef.current !== reqId) return;
           setTrayError({
             kind: "phone_transfer",
             headline: "Couldn't start phone transfer",
@@ -1451,21 +1514,28 @@ export function Island() {
           setTrayStage("error");
         });
     },
-    [activatePhoneSession],
+    [activatePhoneSession, stopTrayTimers],
   );
 
   const handleTransferPickFile = useCallback(() => {
     if (!isTauriEnv()) return;
+    stopTrayTimers();
+    const reqId = ++phoneReqIdRef.current;
     suppressBlurUntilRef.current = Date.now() + 8000;
     void ipc
       .pickTransferFiles()
       .then((paths) => {
-        if (!paths || paths.length === 0) return;
+        if (phoneReqIdRef.current !== reqId || !paths || paths.length === 0) return;
         return ipc.startPhoneTransferFiles(paths).then((session) => {
+          if (phoneReqIdRef.current !== reqId) {
+            if (!session.demo) void ipc.stopPhoneTransfer().catch(() => {});
+            return;
+          }
           activatePhoneSession(session);
         });
       })
       .catch((err) => {
+        if (phoneReqIdRef.current !== reqId) return;
         setTrayError({
           kind: "phone_transfer",
           headline: "Couldn't start phone transfer",
@@ -1473,17 +1543,24 @@ export function Island() {
         });
         setTrayStage("error");
       });
-  }, [activatePhoneSession]);
+  }, [activatePhoneSession, stopTrayTimers]);
 
   const handleSendClipboardToPhone = useCallback(() => {
     if (!isTauriEnv()) return;
+    stopTrayTimers();
+    const reqId = ++phoneReqIdRef.current;
     suppressBlurUntilRef.current = Date.now() + 800;
     void ipc
       .startPhoneTransferClipboard()
       .then((session) => {
+        if (phoneReqIdRef.current !== reqId) {
+          if (!session.demo) void ipc.stopPhoneTransfer().catch(() => {});
+          return;
+        }
         activatePhoneSession(session);
       })
       .catch((err) => {
+        if (phoneReqIdRef.current !== reqId) return;
         setTrayError({
           kind: "phone_transfer",
           headline: "Nothing to send",
@@ -1494,7 +1571,7 @@ export function Island() {
         });
         setTrayStage("error");
       });
-  }, [activatePhoneSession]);
+  }, [activatePhoneSession, stopTrayTimers]);
 
   const handleSnip = useCallback(() => {
     if (!isTauriEnv()) return;
@@ -1711,11 +1788,12 @@ export function Island() {
   );
 
   const collapse = useCallback(() => {
-    window.clearTimeout(sentAutoCollapseTimerRef.current);
-    sentAutoCollapseTimerRef.current = undefined;
+    stopTrayTimers();
     window.clearTimeout(dragLeaveTimerRef.current);
     dragLeaveTimerRef.current = undefined;
     dragActiveRef.current = false;
+    setDragActive(false);
+    setVolPopoverOpen(false);
     setEditingPosition(false);
     setMenuOpen(false);
     setExpanded(false);
@@ -1723,7 +1801,13 @@ export function Island() {
     if (trayStageRef.current === "sent" || trayStageRef.current === "hover") {
       setTrayStage(stagedFilesRef.current.length > 0 ? "ready" : "empty");
     }
-    if (trayStageRef.current === "phone_qr" && phoneStatusRef.current === "expired") {
+    if (
+      trayStageRef.current === "phone_qr" &&
+      (phoneStatusRef.current === "expired" ||
+        phoneStatusRef.current === "completed" ||
+        phoneStatusRef.current === "closed" ||
+        phoneStatusRef.current === "error")
+    ) {
       stopPhoneTransferQuiet();
       setTrayStage(stagedFilesRef.current.length > 0 ? "ready" : "empty");
     }
@@ -1751,6 +1835,7 @@ export function Island() {
     focus.lockedIn,
     effectiveCollapsedWidget,
     showMicroWidget,
+    stopTrayTimers,
     stopPhoneTransferQuiet,
   ]);
 
@@ -1762,6 +1847,7 @@ export function Island() {
       }
 
       stopTrayTimers();
+      stopPhoneTransferQuiet();
       trayRunIdRef.current += 1;
       const runId = trayRunIdRef.current;
 
@@ -1774,6 +1860,7 @@ export function Island() {
       setTrayError(null);
       setConvertBanner(null);
       setSnipBanner(null);
+      setReceiveBanner(null);
       setTrayProgressPopped(false);
       setTrayProgressPct(0);
       setTrayProgressLabel(label);
@@ -1945,8 +2032,11 @@ export function Island() {
                 ? resolved.fileNames
                 : files.map((f) => f.name),
             );
-            // Clear staged only if the user wasn't mailing from the kept shelf directly.
-            setStagedFiles([]);
+            // Clear staged only if the user mailed staged files (not directly from kept shelf).
+            if (files === stagedFilesRef.current) {
+              setStagedFiles([]);
+              setReceiveBanner(null);
+            }
             trayStageTimerRef.current = window.setTimeout(() => {
               if (trayRunIdRef.current !== runId) return;
               setTrayProgressPopped(false);
@@ -1981,6 +2071,7 @@ export function Island() {
     setTrayError(null);
     setConvertBanner(null);
     setSnipBanner(null);
+    setReceiveBanner(null);
     setStagedFiles([]);
     setTrayStage("empty");
     triggerBounce();
@@ -1998,6 +2089,7 @@ export function Island() {
     setTrayError(null);
     setConvertBanner(null);
     setSnipBanner(null);
+    setReceiveBanner(null);
     setTrayProgressPopped(false);
     setStagedFiles([]);
     setTrayStage("empty");
@@ -2068,247 +2160,322 @@ export function Island() {
   const focusTogglePauseRef = useRef(focus.togglePause);
   focusTogglePauseRef.current = focus.togglePause;
 
-  // Bind Tauri native events (including WebView2 OS file drag-and-drop).
+  // Bind Tauri native events once (cancelled flag guards async StrictMode/unmount races).
   useEffect(() => {
     if (!isTauriEnv()) return;
+    let cancelled = false;
     const unlisteners: Array<() => void> = [];
+    const track = (u: () => void): boolean => {
+      if (cancelled) {
+        u();
+        return true;
+      }
+      unlisteners.push(u);
+      return false;
+    };
 
     const bind = async () => {
-      unlisteners.push(
-        await getCurrentWebview().onDragDropEvent((event) => {
-          const payload = event.payload;
-          if (payload.type === "enter") {
-            window.clearTimeout(dragLeaveTimerRef.current);
-            dragLeaveTimerRef.current = undefined;
-            window.clearTimeout(sentAutoCollapseTimerRef.current);
-            sentAutoCollapseTimerRef.current = undefined;
-            if (!dragActiveRef.current) {
-              expandedBeforeDragRef.current = expandedRef.current;
-              slideBeforeDragRef.current = activeSlideRef.current;
-            }
-            dragActiveRef.current = true;
-            void ipc.setDragActive(true);
-            void ipc.setMemoryUsageLow(false);
-            refreshBackdrop(true);
-            setEditingPosition(false);
-            setMenuOpen(false);
-            setDragFileCount(Math.max(1, payload.paths.length));
-            setTrayError(null);
-            setActiveSlide("tray");
-            setTrayStage("hover");
-            setExpanded(true);
-          } else if (payload.type === "over") {
-            const dpr = window.devicePixelRatio || 1;
-            const lx = payload.position.x / dpr;
-            const ly = payload.position.y / dpr;
-            const p = normalizePositionPreset(offsetsRef.current.positionPreset);
-            const hA =
-              p === "bottom-right" || p === "top-right" || p === "right-side"
-                ? "right"
-                : p === "top-middle"
-                  ? "center"
-                  : "left";
-            const vA =
-              p === "top-left" || p === "top-middle" || p === "top-right"
-                ? "top"
-                : p === "left-side" || p === "right-side"
-                  ? "middle"
-                  : "bottom";
-            const cardCx =
-              hA === "right"
-                ? window.innerWidth - ISLAND_GEOMETRY.padLeft - ISLAND_GEOMETRY.panelWidth / 2
-                : hA === "center"
-                  ? window.innerWidth / 2
-                  : ISLAND_GEOMETRY.padLeft + ISLAND_GEOMETRY.panelWidth / 2;
-            const cardCy =
-              vA === "top"
-                ? ISLAND_GEOMETRY.padBottom + ISLAND_GEOMETRY.panelHeight / 2
-                : vA === "middle"
-                  ? window.innerHeight / 2
-                  : window.innerHeight - ISLAND_GEOMETRY.padBottom - ISLAND_GEOMETRY.panelHeight / 2;
-            const dx = lx - cardCx;
-            const dy = ly - cardCy;
-            const dist = Math.hypot(dx, dy);
-            const prox = Math.max(0, Math.min(1, 1 - dist / 260));
-            setDragProximity(prox);
-            setLook({
-              x: Math.max(-1, Math.min(1, dx / 220)),
-              y: Math.max(-1, Math.min(1, dy / 130)),
-            });
-          } else if (payload.type === "drop") {
-            window.clearTimeout(dragLeaveTimerRef.current);
-            dragLeaveTimerRef.current = undefined;
-            dragActiveRef.current = false;
-            setDragProximity(0);
-            void ipc.setDragActive(false);
-            void ipc.setPillMode("expanded");
-            handleDroppedPaths(payload.paths);
-          } else if (payload.type === "leave") {
-            window.clearTimeout(dragLeaveTimerRef.current);
-            dragLeaveTimerRef.current = window.setTimeout(() => {
-              if (!dragActiveRef.current) return;
+      if (
+        track(
+          await getCurrentWebview().onDragDropEvent((event) => {
+            if (onboardingActiveRef.current) return;
+            const payload = event.payload;
+            if (payload.type === "enter") {
+              window.clearTimeout(dragLeaveTimerRef.current);
+              dragLeaveTimerRef.current = undefined;
+              window.clearTimeout(sentAutoCollapseTimerRef.current);
+              sentAutoCollapseTimerRef.current = undefined;
+              if (!dragActiveRef.current) {
+                expandedBeforeDragRef.current = expandedRef.current;
+                slideBeforeDragRef.current = activeSlideRef.current;
+                trayStageBeforeDragRef.current = trayStageRef.current;
+              }
+              dragActiveRef.current = true;
+              setDragActive(true);
+              void ipc.setDragActive(true);
+              void ipc.setMemoryUsageLow(false);
+              refreshBackdrop(true);
+              setEditingPosition(false);
+              setMenuOpen(false);
+              setDragFileCount(Math.max(1, payload.paths.length));
+              setTrayError(null);
+              setActiveSlide("tray");
+              setTrayStage("hover");
+              setExpanded(true);
+            } else if (payload.type === "over") {
+              const dpr = window.devicePixelRatio || 1;
+              const lx = payload.position.x / dpr;
+              const ly = payload.position.y / dpr;
+              const p = normalizePositionPreset(offsetsRef.current.positionPreset);
+              const hA =
+                p === "bottom-right" || p === "top-right" || p === "right-side"
+                  ? "right"
+                  : p === "top-middle"
+                    ? "center"
+                    : "left";
+              const vA =
+                p === "top-left" || p === "top-middle" || p === "top-right"
+                  ? "top"
+                  : p === "left-side" || p === "right-side"
+                    ? "middle"
+                    : "bottom";
+              const cardCx =
+                hA === "right"
+                  ? window.innerWidth - ISLAND_GEOMETRY.padLeft - ISLAND_GEOMETRY.panelWidth / 2
+                  : hA === "center"
+                    ? window.innerWidth / 2
+                    : ISLAND_GEOMETRY.padLeft + ISLAND_GEOMETRY.panelWidth / 2;
+              const cardCy =
+                vA === "top"
+                  ? ISLAND_GEOMETRY.padBottom + ISLAND_GEOMETRY.panelHeight / 2
+                  : vA === "middle"
+                    ? window.innerHeight / 2
+                    : window.innerHeight - ISLAND_GEOMETRY.padBottom - ISLAND_GEOMETRY.panelHeight / 2;
+              const dx = lx - cardCx;
+              const dy = ly - cardCy;
+              const dist = Math.hypot(dx, dy);
+              const prox = Math.max(0, Math.min(1, 1 - dist / 260));
+              setDragProximity(prox);
+              setLook({
+                x: Math.max(-1, Math.min(1, dx / 220)),
+                y: Math.max(-1, Math.min(1, dy / 130)),
+              });
+            } else if (payload.type === "drop") {
+              window.clearTimeout(dragLeaveTimerRef.current);
+              dragLeaveTimerRef.current = undefined;
               dragActiveRef.current = false;
+              setDragActive(false);
               setDragProximity(0);
               void ipc.setDragActive(false);
-              if (!expandedBeforeDragRef.current) {
-                setExpanded(false);
-                setTrayStage(stagedFilesRef.current.length > 0 ? "ready" : "empty");
-              } else {
-                setActiveSlide(slideBeforeDragRef.current);
-                setTrayStage(stagedFilesRef.current.length > 0 ? "ready" : "empty");
-              }
-            }, 100);
-          }
-        }),
-      );
-      unlisteners.push(
-        await listen<TrayProgressPayload>("tray_progress", (event) => {
-          const { phase, percent } = event.payload;
-          if (phase === "stage" || phase === "upload") {
-            trayBackendPctRef.current = Math.max(trayBackendPctRef.current, percent);
-          }
-        }),
-      );
-      unlisteners.push(
-        await listen<PhoneTransferStatusPayload>("phone_transfer_status", (event) => {
-          const payload = event.payload;
-          const active = phoneSessionRef.current;
-          if (!active || payload.sessionId !== active.sessionId) return;
-          setPhoneStatus(payload.state);
-          setPhoneStatusMessage(payload.message);
-          if (
-            active.kind === "receive" &&
-            (payload.state === "connected" || payload.state === "completed")
-          ) {
-            setPhoneRemainingSecs(active.expiresInSecs);
-          }
-          if (payload.state === "completed") {
-            triggerBounce();
-            triggerReaction("happy");
-          } else if (payload.state === "expired") {
-            setPhoneRemainingSecs(0);
-          }
-        }),
-      );
-      unlisteners.push(
-        await listen<PhoneTransferReceivedPayload>("phone_transfer_received", (event) => {
-          const payload = event.payload;
-          const active = phoneSessionRef.current;
-          if (!active || payload.sessionId !== active.sessionId) return;
-
-          setPhoneRemainingSecs(active.expiresInSecs);
-          if (payload.kind === "files" && payload.files.length > 0) {
-            const addedAt = Math.floor(Date.now() / 1000);
-            const incoming: TrayFileItem[] = payload.files.map((f, idx) => ({
-              id: `recv-${Date.now()}-${idx}`,
-              path: f.path,
-              name: f.name,
-              sizeBytes: f.sizeBytes,
-              mimeType: f.mimeType,
-              exists: true,
-              addedAt,
-            }));
-            setConvertBanner(null);
-            setSnipBanner(null);
-            setStagedFiles((prev) => {
-              const seen = new Set(prev.map((p) => p.path));
-              const merged = [...prev];
-              for (const item of incoming) {
-                if (!seen.has(item.path)) {
-                  merged.push(item);
-                  seen.add(item.path);
+              void ipc.setPillMode("expanded");
+              handleDroppedPaths(payload.paths);
+            } else if (payload.type === "leave") {
+              window.clearTimeout(dragLeaveTimerRef.current);
+              dragLeaveTimerRef.current = window.setTimeout(() => {
+                if (!dragActiveRef.current) return;
+                dragActiveRef.current = false;
+                setDragActive(false);
+                setDragProximity(0);
+                void ipc.setDragActive(false);
+                const prevStage = trayStageBeforeDragRef.current;
+                const restoreStage =
+                  prevStage === "uploading" ||
+                  prevStage === "processing" ||
+                  prevStage === "phone_qr"
+                    ? prevStage
+                    : stagedFilesRef.current.length > 0
+                      ? "ready"
+                      : "empty";
+                if (!expandedBeforeDragRef.current) {
+                  setTrayStage(restoreStage);
+                  collapseRef.current();
+                } else {
+                  setActiveSlide(slideBeforeDragRef.current);
+                  setTrayStage(restoreStage);
                 }
+              }, 100);
+            }
+          }),
+        )
+      ) {
+        return;
+      }
+      if (
+        track(
+          await listen<TrayProgressPayload>("tray_progress", (event) => {
+            const { phase, percent } = event.payload;
+            const stage = trayStageRef.current;
+            if (
+              (phase === "stage" && stage === "processing") ||
+              (phase === "upload" && stage === "uploading")
+            ) {
+              trayBackendPctRef.current = Math.max(trayBackendPctRef.current, percent);
+            }
+          }),
+        )
+      ) {
+        return;
+      }
+      if (
+        track(
+          await listen<PhoneTransferStatusPayload>("phone_transfer_status", (event) => {
+            const payload = event.payload;
+            const active = phoneSessionRef.current;
+            if (!active || payload.sessionId !== active.sessionId) return;
+            setPhoneStatus(payload.state);
+            setPhoneStatusMessage(payload.message);
+            if (
+              active.kind === "receive" &&
+              (payload.state === "connected" || payload.state === "completed")
+            ) {
+              phoneDeadlineMsRef.current = Date.now() + active.expiresInSecs * 1000;
+              setPhoneRemainingSecs(active.expiresInSecs);
+            }
+            if (payload.state === "completed") {
+              triggerBounce();
+              triggerReaction("happy");
+            } else if (payload.state === "expired") {
+              phoneDeadlineMsRef.current = 0;
+              setPhoneRemainingSecs(0);
+            }
+          }),
+        )
+      ) {
+        return;
+      }
+      if (
+        track(
+          await listen<PhoneTransferReceivedPayload>("phone_transfer_received", (event) => {
+            const payload = event.payload;
+            const active = phoneSessionRef.current;
+            if (!active || payload.sessionId !== active.sessionId) return;
+
+            phoneDeadlineMsRef.current = Date.now() + active.expiresInSecs * 1000;
+            setPhoneRemainingSecs(active.expiresInSecs);
+            if (payload.kind === "files" && payload.files.length > 0) {
+              const addedAt = Math.floor(Date.now() / 1000);
+              const incoming: TrayFileItem[] = payload.files.map((f, idx) => ({
+                id: `recv-${Date.now()}-${idx}`,
+                path: f.path,
+                name: f.name,
+                sizeBytes: f.sizeBytes,
+                mimeType: f.mimeType,
+                exists: true,
+                addedAt,
+              }));
+              const prevStaged = stagedFilesRef.current;
+              const seen = new Set(prevStaged.map((p) => p.path));
+              const newlyAdded = incoming.filter((item) => !seen.has(item.path));
+              const merged = [...prevStaged, ...newlyAdded];
+
+              setConvertBanner(null);
+              setSnipBanner(null);
+              setStagedFiles(merged);
+              if (newlyAdded.length > 0) {
+                setPhoneReceivedPaths((prev) => [
+                  ...new Set([...prev, ...newlyAdded.map((n) => n.path)]),
+                ]);
+                setPhoneReceivedFilesCount((prev) => prev + newlyAdded.length);
               }
+              const totalRecv = merged.length;
               setReceiveBanner(
-                merged.length === 1
+                totalRecv === 1
                   ? "Received 1 file from phone"
-                  : `Received ${merged.length} files from phone`,
+                  : `Received ${totalRecv} files from phone`,
               );
-              return merged;
-            });
-            setPhoneReceivedFilesCount((prev) => prev + incoming.length);
-            triggerBounce();
-            triggerReaction("happy");
-          } else if (payload.kind === "text" && payload.text) {
-            setPhoneReceivedText({ text: payload.text, isUrl: payload.isUrl });
-            triggerBounce();
-            triggerReaction("happy");
-          }
-        }),
-      );
-      unlisteners.push(
-        await listen<ActivityState>("activity_state", (event) => {
-          const next = event.payload;
-          setActivity(next);
-          if (next.media) setMedia(next.media);
-        }),
-      );
-      unlisteners.push(
-        await listen("antigravity_signal", () => {
-          if (expandedRef.current && activeSlideRef.current === "antigravity") {
-            void refreshAntigravity(false);
-          }
-        }),
-      );
-      unlisteners.push(
-        await listen<MediaTrack>("media_state", (event) => {
-          setMedia(event.payload.hasSession ? event.payload : EMPTY_MEDIA);
-        }),
-      );
-      unlisteners.push(
-        await listen<AudioSnapshot>("audio_state", (event) => {
-          setAudio(event.payload);
-        }),
-      );
-      unlisteners.push(
-        await listen<AudioLevelPayload>("audio_level", (event) => {
-          const alpha = 0.24;
-          setAudioPeak((prev) => prev * (1 - alpha) + event.payload.peak * alpha);
-          setAudioLevels((prev) => [
-            prev[0] * (1 - alpha) + event.payload.levels[0] * alpha,
-            prev[1] * (1 - alpha) + event.payload.levels[1] * alpha,
-            prev[2] * (1 - alpha) + event.payload.levels[2] * alpha,
-            prev[3] * (1 - alpha) + event.payload.levels[3] * alpha,
-            prev[4] * (1 - alpha) + event.payload.levels[4] * alpha,
-          ]);
-        }),
-      );
-      unlisteners.push(
-        await listen("island-blur", () => {
-          if (onboardingActiveRef.current) return;
-          if (!expandedRef.current) return;
-          if (dragActiveRef.current) return;
-          if (Date.now() < suppressBlurUntilRef.current) return;
-          // Keep the pill open while pasting OAuth Client ID / Secret on the Calendar setup screen.
-          if (activeSlideRef.current === "calendar" && !agendaConnectedRef.current) {
-            return;
-          }
-          // Keep Tray open during drag hover, swallow, upload, active QR transfer, or Brave confirmation beat.
-          if (
-            activeSlideRef.current === "tray" &&
-            (trayStageRef.current === "hover" ||
-              trayStageRef.current === "gulping" ||
-              trayStageRef.current === "processing" ||
-              trayStageRef.current === "uploading" ||
-              trayStageRef.current === "sent" ||
-              (trayStageRef.current === "phone_qr" &&
-                (phoneStatusRef.current === "ready" ||
-                  phoneStatusRef.current === "connected" ||
-                  (phoneModeRef.current === "receive" &&
-                    phoneStatusRef.current === "completed"))))
-          ) {
-            return;
-          }
-          collapse();
-        }),
-      );
-      unlisteners.push(
-        await listen("island-force-collapse", () => {
-          setEditingPosition(false);
-          setMenuOpen(false);
-          setExpanded(false);
-        }),
-      );
+              setPhoneLastReceivedKind("files");
+              triggerBounce();
+              triggerReaction("happy");
+            } else if (payload.kind === "text" && payload.text) {
+              setPhoneReceivedText({ text: payload.text, isUrl: payload.isUrl });
+              setPhoneLastReceivedKind("text");
+              triggerBounce();
+              triggerReaction("happy");
+            }
+          }),
+        )
+      ) {
+        return;
+      }
+      if (
+        track(
+          await listen<ActivityState>("activity_state", (event) => {
+            const next = event.payload;
+            setActivity(next);
+            if (next.media) setMedia(next.media);
+          }),
+        )
+      ) {
+        return;
+      }
+      if (
+        track(
+          await listen("antigravity_signal", () => {
+            if (expandedRef.current && activeSlideRef.current === "antigravity") {
+              void refreshAntigravity(false);
+            }
+          }),
+        )
+      ) {
+        return;
+      }
+      if (
+        track(
+          await listen<MediaTrack>("media_state", (event) => {
+            setMedia(event.payload.hasSession ? event.payload : EMPTY_MEDIA);
+          }),
+        )
+      ) {
+        return;
+      }
+      if (
+        track(
+          await listen<AudioSnapshot>("audio_state", (event) => {
+            setAudio(event.payload);
+          }),
+        )
+      ) {
+        return;
+      }
+      if (
+        track(
+          await listen<AudioLevelPayload>("audio_level", (event) => {
+            const alpha = 0.24;
+            setAudioPeak((prev) => prev * (1 - alpha) + event.payload.peak * alpha);
+            setAudioLevels((prev) => [
+              prev[0] * (1 - alpha) + event.payload.levels[0] * alpha,
+              prev[1] * (1 - alpha) + event.payload.levels[1] * alpha,
+              prev[2] * (1 - alpha) + event.payload.levels[2] * alpha,
+              prev[3] * (1 - alpha) + event.payload.levels[3] * alpha,
+              prev[4] * (1 - alpha) + event.payload.levels[4] * alpha,
+            ]);
+          }),
+        )
+      ) {
+        return;
+      }
+      if (
+        track(
+          await listen("island-blur", () => {
+            if (onboardingActiveRef.current) return;
+            if (!expandedRef.current) return;
+            if (dragActiveRef.current) return;
+            if (Date.now() < suppressBlurUntilRef.current) return;
+            // Keep the pill open while pasting OAuth Client ID / Secret on the Calendar setup screen.
+            if (activeSlideRef.current === "calendar" && !agendaConnectedRef.current) {
+              return;
+            }
+            // Keep Tray open during drag hover, swallow, upload, active QR transfer, or Brave confirmation beat.
+            if (
+              activeSlideRef.current === "tray" &&
+              (trayStageRef.current === "hover" ||
+                trayStageRef.current === "gulping" ||
+                trayStageRef.current === "processing" ||
+                trayStageRef.current === "uploading" ||
+                trayStageRef.current === "sent" ||
+                (trayStageRef.current === "phone_qr" &&
+                  (phoneStatusRef.current === "ready" ||
+                    phoneStatusRef.current === "connected" ||
+                    (phoneModeRef.current === "receive" &&
+                      phoneStatusRef.current === "completed"))))
+            ) {
+              return;
+            }
+            collapseRef.current();
+          }),
+        )
+      ) {
+        return;
+      }
+      if (
+        track(
+          await listen("island-force-collapse", () => {
+            collapseRef.current();
+          }),
+        )
+      ) {
+        return;
+      }
       unlisteners.push(
         await listen<boolean>("island-fullscreen-changed", (event) => {
           const isFs = Boolean(event.payload);
@@ -2410,9 +2577,10 @@ export function Island() {
           const ps = event.payload;
           setPowerStatus(ps);
           if (ps.justPluggedIn) {
+            setSleepPhase("awake");
+            setWakeKey((k) => k + 1);
             setPluggedInPulse(true);
             triggerBounce();
-            triggerReaction("happy");
             window.clearTimeout(pluggedInTimerRef.current);
             pluggedInTimerRef.current = window.setTimeout(() => {
               setPluggedInPulse(false);
@@ -2458,11 +2626,12 @@ export function Island() {
 
     void bind();
     return () => {
+      cancelled = true;
       for (const unlisten of unlisteners) unlisten();
     };
-  }, [collapse, handleDroppedPaths, refreshBackdrop, refreshPillBackdrop, refreshAntigravity]);
+  }, [handleDroppedPaths, refreshBackdrop, refreshPillBackdrop, refreshAntigravity]);
 
-  // Escape collapses the panel smoothly (or closes menu / position editor first).
+  // Escape collapses the panel smoothly (or closes menu / position editor / phone transfer first).
   useEffect(() => {
     if (!expanded) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2473,13 +2642,17 @@ export function Island() {
         } else if (editingPosition) {
           setEditingPosition(false);
         } else {
+          if (trayStageRef.current === "phone_qr") {
+            stopPhoneTransferQuiet();
+            setTrayStage(stagedFilesRef.current.length > 0 ? "ready" : "empty");
+          }
           collapse();
         }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [expanded, menuOpen, editingPosition, collapse]);
+  }, [expanded, menuOpen, editingPosition, collapse, stopPhoneTransferQuiet]);
 
   // Wake immediately when idle sleep is toggled off.
   useEffect(() => {
@@ -2711,18 +2884,35 @@ export function Island() {
   };
 
   const handleDisconnect = () => {
-    if (isTauriEnv()) {
+    if (isTauriEnv() && !demoMode) {
       void ipc.disconnectGoogleCalendar().then(setAgenda);
     }
   };
 
   const handleAddTask = (title: string, date: string) => {
+    if (demoMode) {
+      setAgenda((prev) => ({
+        ...prev,
+        tasks: [
+          ...prev.tasks,
+          { id: `demo-task-${Date.now()}`, date, title, timeLabel: "", completed: false },
+        ],
+      }));
+      return;
+    }
     if (isTauriEnv()) {
       void ipc.addCalendarTask(title, date).then(setAgenda);
     }
   };
 
   const handleToggleTask = (id: string) => {
+    if (demoMode) {
+      setAgenda((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) => (t.id === id ? { ...t, completed: !t.completed } : t)),
+      }));
+      return;
+    }
     if (isTauriEnv()) {
       void ipc.toggleCalendarTask(id).then(setAgenda);
     }
@@ -2734,6 +2924,13 @@ export function Island() {
   }, [triggerReaction, triggerBounce]);
 
   const handleDeleteTask = (id: string) => {
+    if (demoMode) {
+      setAgenda((prev) => ({
+        ...prev,
+        tasks: prev.tasks.filter((t) => t.id !== id),
+      }));
+      return;
+    }
     if (isTauriEnv()) {
       void ipc.deleteCalendarTask(id).then(setAgenda);
     }
@@ -2870,46 +3067,47 @@ export function Island() {
     }
   };
 
-  const prefsSaveTimerRef = useRef<number | undefined>(undefined);
-
   const handlePreferencesChange = (patch: Partial<AppPreferences>) => {
+    const cur = preferencesRef.current;
     const nextTool =
       patch.workspaceTool ??
       (patch.showAntigravityTab === false
         ? "hidden"
-        : patch.showAntigravityTab === true && preferences.workspaceTool === "hidden"
+        : patch.showAntigravityTab === true && cur.workspaceTool === "hidden"
           ? "antigravity"
-          : preferences.workspaceTool);
+          : cur.workspaceTool);
 
     const merged: AppPreferences = {
-      preferredBrowser: patch.preferredBrowser ?? preferences.preferredBrowser,
+      preferredBrowser: patch.preferredBrowser ?? cur.preferredBrowser,
       showAntigravityTab: nextTool !== "hidden",
-      aiProvider: patch.aiProvider ?? preferences.aiProvider,
-      customAiName: patch.customAiName ?? preferences.customAiName,
-      customAiUrl: patch.customAiUrl ?? preferences.customAiUrl,
+      aiProvider: patch.aiProvider ?? cur.aiProvider,
+      customAiName: patch.customAiName ?? cur.customAiName,
+      customAiUrl: patch.customAiUrl ?? cur.customAiUrl,
       workspaceTool: nextTool,
-      customToolName: patch.customToolName ?? preferences.customToolName,
-      customToolTarget: patch.customToolTarget ?? preferences.customToolTarget,
-      glassPreset: patch.glassPreset ?? preferences.glassPreset,
-      blurStrength: patch.blurStrength ?? preferences.blurStrength,
-      glassOpacity: patch.glassOpacity ?? preferences.glassOpacity,
-      cursorSheenEnabled: patch.cursorSheenEnabled ?? preferences.cursorSheenEnabled,
-      adaptiveAlbumGlow: patch.adaptiveAlbumGlow ?? preferences.adaptiveAlbumGlow,
-      idleSleepEnabled: patch.idleSleepEnabled ?? preferences.idleSleepEnabled,
-      collapsedWidget: patch.collapsedWidget ?? preferences.collapsedWidget,
-      fullscreenAutoHide: patch.fullscreenAutoHide ?? preferences.fullscreenAutoHide,
-      autoCheckUpdates: patch.autoCheckUpdates ?? preferences.autoCheckUpdates,
-      hotkeys: patch.hotkeys ?? preferences.hotkeys,
+      customToolName: patch.customToolName ?? cur.customToolName,
+      customToolTarget: patch.customToolTarget ?? cur.customToolTarget,
+      glassPreset: patch.glassPreset ?? cur.glassPreset,
+      blurStrength: patch.blurStrength ?? cur.blurStrength,
+      glassOpacity: patch.glassOpacity ?? cur.glassOpacity,
+      cursorSheenEnabled: patch.cursorSheenEnabled ?? cur.cursorSheenEnabled,
+      adaptiveAlbumGlow: patch.adaptiveAlbumGlow ?? cur.adaptiveAlbumGlow,
+      idleSleepEnabled: patch.idleSleepEnabled ?? cur.idleSleepEnabled,
+      collapsedWidget: patch.collapsedWidget ?? cur.collapsedWidget,
+      fullscreenAutoHide: patch.fullscreenAutoHide ?? cur.fullscreenAutoHide,
+      autoCheckUpdates: patch.autoCheckUpdates ?? cur.autoCheckUpdates,
+      hotkeys: patch.hotkeys ?? cur.hotkeys,
     };
+    preferencesRef.current = merged;
     setPreferences(merged);
     if (nextTool === "hidden" && activeSlide === "antigravity") {
       setActiveSlide("home");
     }
-    if (patch.workspaceTool && patch.workspaceTool !== preferences.workspaceTool) {
+    if (patch.workspaceTool && patch.workspaceTool !== cur.workspaceTool) {
       setToolStatus(null);
     }
 
     if (isTauriEnv() && !demoMode) {
+      const reqId = ++prefsReqIdRef.current;
       const isDebouncedEdit =
         "customAiName" in patch ||
         "customAiUrl" in patch ||
@@ -2942,13 +3140,24 @@ export function Island() {
       window.clearTimeout(prefsSaveTimerRef.current);
       if (isDebouncedEdit) {
         prefsSaveTimerRef.current = window.setTimeout(() => {
-          void ipc.setPreferences(payload).catch(() => {});
+          void ipc
+            .setPreferences(payload)
+            .then((saved) => {
+              if (prefsReqIdRef.current === reqId) {
+                preferencesRef.current = saved;
+                setPreferences(saved);
+              }
+            })
+            .catch(() => {});
         }, 220);
       } else {
         void ipc
           .setPreferences(payload)
           .then((saved) => {
-            setPreferences(saved);
+            if (prefsReqIdRef.current === reqId) {
+              preferencesRef.current = saved;
+              setPreferences(saved);
+            }
           })
           .catch(() => {});
       }
@@ -3342,7 +3551,7 @@ export function Island() {
                 boxShadow: containerShadow,
                 zIndex: 40,
               }}
-              className={`flex items-center justify-between overflow-hidden rounded-full py-2.5 ${
+              className={`flex items-center justify-between rounded-full py-2.5 ${
                 isTopAnchor ? "flex-col-reverse" : "flex-col"
               }`}
             >
@@ -3360,33 +3569,36 @@ export function Island() {
                 }}
               />
 
-              {isGlass && (backdropUrl || pillBackdropUrl) && (
-                <img
-                  src={(backdropUrl || pillBackdropUrl) as string}
-                  alt=""
-                  aria-hidden="true"
-                  draggable={false}
-                  style={{
-                    position: "absolute",
-                    inset: 0,
-                    width: "100%",
-                    height: "100%",
-                    objectFit: "cover",
-                    filter: glassFilter,
-                    transform: "scale(1.16)",
-                    pointerEvents: "none",
-                  }}
-                />
-              )}
+              {/* Inner visual clip layer so the hover bridge above stays interactive */}
+              <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-full">
+                {isGlass && (backdropUrl || pillBackdropUrl) && (
+                  <img
+                    src={(backdropUrl || pillBackdropUrl) as string}
+                    alt=""
+                    aria-hidden="true"
+                    draggable={false}
+                    style={{
+                      position: "absolute",
+                      inset: 0,
+                      width: "100%",
+                      height: "100%",
+                      objectFit: "cover",
+                      filter: glassFilter,
+                      transform: "scale(1.16)",
+                      pointerEvents: "none",
+                    }}
+                  />
+                )}
 
-              {isGlass && (
-                <div
-                  className="pointer-events-none absolute inset-0"
-                  style={{
-                    background: glassSpec.washGradient,
-                  }}
-                />
-              )}
+                {isGlass && (
+                  <div
+                    className="pointer-events-none absolute inset-0"
+                    style={{
+                      background: glassSpec.washGradient,
+                    }}
+                  />
+                )}
+              </div>
 
               {/* Crisp tabular percentage readout at top */}
               <span
@@ -4121,7 +4333,7 @@ export function Island() {
                                 animate={{ opacity: 1, width: "auto" }}
                                 exit={{ opacity: 0, width: 0 }}
                                 transition={{ duration: 0.16 }}
-                                className="relative overflow-hidden whitespace-nowrap text-[12px] font-semibold tracking-[-0.015em]"
+                                className="relative max-w-[96px] overflow-hidden text-ellipsis whitespace-nowrap text-[12px] font-semibold tracking-[-0.015em]"
                               >
                                 {item.label}
                               </motion.span>
@@ -4235,6 +4447,11 @@ export function Island() {
                                     void ipc.getTodayAgenda().then(setAgenda);
                                     void ipc.getAudioState().then(setAudio);
                                     void ipc.getMediaState().then(setMedia);
+                                    void ipc.getWeatherConfig().then((cfg) => {
+                                      setWeatherConfig(cfg);
+                                      void ipc.getWeather(cfg.active).then(setWeather).catch(() => {});
+                                    }).catch(() => {});
+                                    void refreshAntigravity(false);
                                   }
                                 } else {
                                   setDemoMode(true);
@@ -4456,6 +4673,8 @@ export function Island() {
                               phoneRemainingSecs={phoneRemainingSecs}
                               phoneReceivedFilesCount={phoneReceivedFilesCount}
                               phoneReceivedText={phoneReceivedText}
+                              phoneLastReceivedKind={phoneLastReceivedKind}
+                              phoneReceivedPaths={phoneReceivedPaths}
                               ffmpegAvailable={ffmpegAvailable}
                               convertBanner={convertBanner}
                               snipBanner={snipBanner}

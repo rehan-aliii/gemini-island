@@ -28,6 +28,11 @@ const MAX_REQUEST_HEAD_BYTES: usize = 16 * 1024;
 const MAX_PART_HEAD_BYTES: usize = 16 * 1024;
 const MAX_TEXT_BYTES: usize = 256 * 1024;
 const MAX_CONCURRENT_UPLOADS: usize = 4;
+const MAX_CONCURRENT_CONNS: usize = 16;
+const MAX_UPLOAD_FILE_BYTES: u64 = 500 * 1024 * 1024; // 500 MB per file
+const MAX_SESSION_UPLOAD_BYTES: u64 = 1024 * 1024 * 1024; // 1 GB per session
+const MAX_UPLOAD_FILES: usize = 50;
+const HEADER_READ_DEADLINE: Duration = Duration::from_secs(10);
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -39,15 +44,16 @@ pub struct PhoneTransferState {
 struct ActiveServer {
     session_id: u64,
     shutdown: Arc<AtomicBool>,
+    bind_ip: Ipv4Addr,
     port: u16,
 }
 
 impl ActiveServer {
     fn stop(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
-        // Unblock any pending accept() immediately on loopback.
+        // Unblock any pending accept() immediately on the bound interface.
         let _ = TcpStream::connect_timeout(
-            &std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)),
+            &std::net::SocketAddr::from((self.bind_ip, self.port)),
             Duration::from_millis(120),
         );
     }
@@ -204,6 +210,38 @@ pub fn start_phone_transfer_files(
     state: State<'_, PhoneTransferState>,
     app: AppHandle,
 ) -> Result<PhoneTransferSession, String> {
+    if crate::is_demo_mode() {
+        let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
+        let demo_ip = "192.168.1.42";
+        let demo_port = 54321u16;
+        let first_name = paths
+            .first()
+            .map(|p| file_name_fallback(Path::new(p.trim())))
+            .unwrap_or_else(|| "demo-file.pdf".to_string());
+        let count = paths.iter().filter(|p| !p.trim().is_empty()).count().max(1);
+        let url = if count == 1 {
+            format!("http://{demo_ip}:{demo_port}/demo/{}", encode_path_segment(&first_name))
+        } else {
+            format!("http://{demo_ip}:{demo_port}/demo/files")
+        };
+        let qr_svg = render_qr_svg(&url)?;
+        return Ok(PhoneTransferSession {
+            session_id,
+            kind: if count == 1 { "file" } else { "files" }.to_string(),
+            title: if count == 1 { first_name } else { format!("{count} files") },
+            subtitle: "Demo preview".to_string(),
+            url,
+            qr_svg,
+            lan_ip: demo_ip.to_string(),
+            port: demo_port,
+            expires_in_secs: TRANSFER_TIMEOUT_SECS,
+            file_count: count,
+            total_bytes: 0,
+            preview_text: None,
+            demo: true,
+        });
+    }
+
     let mut files = Vec::new();
     let mut total_bytes = 0u64;
 
@@ -233,38 +271,6 @@ pub fn start_phone_transfer_files(
 
     if files.is_empty() {
         return Err("Select at least one valid file to send.".to_string());
-    }
-
-    if crate::is_demo_mode() {
-        let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
-        let demo_ip = "192.168.1.42";
-        let demo_port = 54321u16;
-        let first = &files[0];
-        let url = if files.len() == 1 {
-            format!("http://{demo_ip}:{demo_port}/demo/{}", first.encoded_name)
-        } else {
-            format!("http://{demo_ip}:{demo_port}/demo/files")
-        };
-        let qr_svg = render_qr_svg(&url)?;
-        return Ok(PhoneTransferSession {
-            session_id,
-            kind: if files.len() == 1 { "file" } else { "files" }.to_string(),
-            title: if files.len() == 1 {
-                first.name.clone()
-            } else {
-                format!("{} files", files.len())
-            },
-            subtitle: format_bytes(total_bytes),
-            url,
-            qr_svg,
-            lan_ip: demo_ip.to_string(),
-            port: demo_port,
-            expires_in_secs: TRANSFER_TIMEOUT_SECS,
-            file_count: files.len(),
-            total_bytes,
-            preview_text: None,
-            demo: true,
-        });
     }
 
     let (kind, title, payload, path_suffix) = if files.len() == 1 {
@@ -423,7 +429,7 @@ pub fn start_phone_receive(
     })?;
 
     let token = generate_session_token()?;
-    let listener = TcpListener::bind("0.0.0.0:0")
+    let (listener, bind_ip) = bind_lan_ephemeral(lan_ip)
         .map_err(|e| format!("Failed to start local receive server: {e}"))?;
     let port = listener
         .local_addr()
@@ -446,6 +452,7 @@ pub fn start_phone_receive(
     *state.active.lock().unwrap() = Some(ActiveServer {
         session_id,
         shutdown: Arc::clone(&shutdown),
+        bind_ip,
         port,
     });
 
@@ -495,6 +502,13 @@ pub fn start_phone_receive(
     })
 }
 
+fn bind_lan_ephemeral(lan_ip: Ipv4Addr) -> std::io::Result<(TcpListener, Ipv4Addr)> {
+    match TcpListener::bind((lan_ip, 0)) {
+        Ok(l) => Ok((l, lan_ip)),
+        Err(_) => Ok((TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0))?, Ipv4Addr::LOCALHOST)),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn start_server_with_payload(
     app: AppHandle,
@@ -518,7 +532,7 @@ fn start_server_with_payload(
     })?;
 
     let token = generate_session_token()?;
-    let listener = TcpListener::bind("0.0.0.0:0")
+    let (listener, bind_ip) = bind_lan_ephemeral(lan_ip)
         .map_err(|e| format!("Failed to start local transfer server: {e}"))?;
     let port = listener
         .local_addr()
@@ -541,6 +555,7 @@ fn start_server_with_payload(
     *state.active.lock().unwrap() = Some(ActiveServer {
         session_id,
         shutdown: Arc::clone(&shutdown),
+        bind_ip,
         port,
     });
 
@@ -783,9 +798,13 @@ fn handle_client(
 }
 
 fn read_request_line(stream: &mut TcpStream) -> Option<String> {
+    let deadline = Instant::now() + HEADER_READ_DEADLINE;
     let mut buf = Vec::with_capacity(1024);
     let mut tmp = [0u8; 1024];
     loop {
+        if Instant::now() >= deadline {
+            return None;
+        }
         let n = stream.read(&mut tmp).ok()?;
         if n == 0 {
             break;
@@ -795,7 +814,7 @@ fn read_request_line(stream: &mut TcpStream) -> Option<String> {
             break;
         }
     }
-    let text = std::str::from_utf8(&buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
     text.lines().next().map(|s| s.trim().to_string())
 }
 
@@ -836,6 +855,10 @@ fn write_html_response(stream: &mut TcpStream, body: &[u8], is_head: bool) -> st
         "HTTP/1.1 200 OK\r\n\
 Content-Type: text/html; charset=utf-8\r\n\
 Content-Length: {}\r\n\
+Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'\r\n\
+X-Frame-Options: DENY\r\n\
+X-Content-Type-Options: nosniff\r\n\
+Referrer-Policy: no-referrer\r\n\
 Cache-Control: no-store\r\n\
 Connection: close\r\n\r\n",
         body.len()
@@ -857,6 +880,9 @@ fn write_simple_response(
         "HTTP/1.1 {status}\r\n\
 Content-Type: {content_type}; charset=utf-8\r\n\
 Content-Length: {}\r\n\
+X-Frame-Options: DENY\r\n\
+X-Content-Type-Options: nosniff\r\n\
+Referrer-Policy: no-referrer\r\n\
 Cache-Control: no-store\r\n\
 Connection: close\r\n\r\n",
         body.len()
@@ -1070,8 +1096,10 @@ impl ReceiveEventSink for TauriReceiveEmitter {
 struct ReceiveShared {
     started_at: Instant,
     last_activity_ms: AtomicU64,
+    active_conns: AtomicUsize,
     active_uploads: AtomicUsize,
     received_files_count: AtomicUsize,
+    received_total_bytes: AtomicU64,
     shutdown: Arc<AtomicBool>,
     dest_dir: PathBuf,
     token: String,
@@ -1126,6 +1154,36 @@ impl Drop for ActiveUploadGuard {
     }
 }
 
+struct ActiveConnGuard {
+    shared: Arc<ReceiveShared>,
+}
+
+impl ActiveConnGuard {
+    fn acquire(shared: &Arc<ReceiveShared>) -> Option<Self> {
+        loop {
+            let cur = shared.active_conns.load(Ordering::Acquire);
+            if cur >= MAX_CONCURRENT_CONNS {
+                return None;
+            }
+            if shared
+                .active_conns
+                .compare_exchange(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Some(Self {
+                    shared: Arc::clone(shared),
+                });
+            }
+        }
+    }
+}
+
+impl Drop for ActiveConnGuard {
+    fn drop(&mut self) {
+        self.shared.active_conns.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 fn run_receive_server_loop(
     listener: TcpListener,
     token: String,
@@ -1137,8 +1195,10 @@ fn run_receive_server_loop(
     let shared = Arc::new(ReceiveShared {
         started_at: Instant::now(),
         last_activity_ms: AtomicU64::new(0),
+        active_conns: AtomicUsize::new(0),
         active_uploads: AtomicUsize::new(0),
         received_files_count: AtomicUsize::new(0),
+        received_total_bytes: AtomicU64::new(0),
         shutdown: Arc::clone(&shutdown),
         dest_dir,
         token,
@@ -1157,18 +1217,28 @@ fn run_receive_server_loop(
         }
 
         match listener.accept() {
-            Ok((stream, _addr)) => {
+            Ok((mut stream, _addr)) => {
                 if shutdown.load(Ordering::SeqCst) {
                     break;
                 }
+                let Some(conn_guard) = ActiveConnGuard::acquire(&shared) else {
+                    let _ = write_simple_response(
+                        &mut stream,
+                        "503 Service Unavailable",
+                        "text/plain",
+                        b"Server busy",
+                    );
+                    continue;
+                };
                 let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
                 let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
 
                 let shared_req = Arc::clone(&shared);
                 let _ = thread::Builder::new()
                     .name("phone-receive-conn".to_string())
                     .spawn(move || {
+                        let _cg = conn_guard;
                         handle_receive_client(stream, shared_req);
                     });
             }
@@ -1194,7 +1264,7 @@ fn run_receive_server_loop(
 }
 
 fn handle_receive_client(mut stream: TcpStream, shared: Arc<ReceiveShared>) {
-    let Some(head) = read_http_head(&mut stream) else {
+    let Some(head) = read_http_head(&mut stream, &shared.shutdown) else {
         return;
     };
 
@@ -1261,23 +1331,28 @@ fn handle_receive_client(mut stream: TcpStream, shared: Arc<ReceiveShared>) {
 }
 
 fn handle_receive_upload(stream: &mut TcpStream, head: &HttpHead, shared: &Arc<ReceiveShared>) {
-    // Support Expect: 100-continue (curl sends this for uploads > 1 KB).
-    if let Some(expect) = head.header("expect") {
-        if expect.eq_ignore_ascii_case("100-continue") {
-            let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
-            let _ = stream.flush();
-        }
-    }
-
     let content_type = head.header("content-type").unwrap_or("").to_string();
     let ct_lower = content_type.to_ascii_lowercase();
+    let has_content_length = head.header("content-length").is_some();
     let content_length = head
         .header("content-length")
         .and_then(|v| v.trim().parse::<u64>().ok());
+    let has_transfer_encoding = head.header("transfer-encoding").is_some();
     let is_chunked = head
         .header("transfer-encoding")
         .map(|v| v.to_ascii_lowercase().contains("chunked"))
         .unwrap_or(false);
+
+    // Reject ambiguous HTTP framing (both Transfer-Encoding and Content-Length).
+    if has_transfer_encoding && has_content_length {
+        let _ = write_simple_response(
+            stream,
+            "400 Bad Request",
+            "application/json",
+            br#"{"ok":false,"error":"Ambiguous request framing"}"#,
+        );
+        return;
+    }
 
     if !is_chunked && content_length.is_none() {
         let _ = write_simple_response(
@@ -1289,6 +1364,52 @@ fn handle_receive_upload(stream: &mut TcpStream, head: &HttpHead, shared: &Arc<R
         return;
     }
 
+    // Validate Content-Type & boundary BEFORE acknowledging Expect: 100-continue.
+    let mp_boundary = if ct_lower.starts_with("multipart/form-data") {
+        let Some(b) = extract_header_param(&content_type, "boundary")
+            .filter(|b| !b.is_empty() && b.len() <= 200 && !b.contains('\r') && !b.contains('\n'))
+        else {
+            let _ = write_simple_response(
+                stream,
+                "400 Bad Request",
+                "application/json",
+                br#"{"ok":false,"error":"Missing multipart boundary"}"#,
+            );
+            return;
+        };
+        Some(b)
+    } else if !(ct_lower.starts_with("application/json") || ct_lower.starts_with("text/")) {
+        let _ = write_simple_response(
+            stream,
+            "415 Unsupported Media Type",
+            "application/json",
+            br#"{"ok":false,"error":"Unsupported Content-Type"}"#,
+        );
+        return;
+    } else {
+        None
+    };
+
+    if let Some(len) = content_length {
+        if len > MAX_SESSION_UPLOAD_BYTES {
+            let _ = write_simple_response(
+                stream,
+                "413 Payload Too Large",
+                "application/json",
+                br#"{"ok":false,"error":"Upload exceeds maximum allowed size"}"#,
+            );
+            return;
+        }
+    }
+
+    // Support Expect: 100-continue (curl sends this for uploads > 1 KB).
+    if let Some(expect) = head.header("expect") {
+        if expect.eq_ignore_ascii_case("100-continue") {
+            let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+            let _ = stream.flush();
+        }
+    }
+
     let mut body = BodyReader::new(
         stream,
         head.leftover.clone(),
@@ -1297,21 +1418,17 @@ fn handle_receive_upload(stream: &mut TcpStream, head: &HttpHead, shared: &Arc<R
         Arc::clone(shared),
     );
 
-    if ct_lower.starts_with("multipart/form-data") {
-        let Some(boundary) = extract_header_param(&content_type, "boundary") else {
-            let _ = write_simple_response(
-                body.into_inner(),
-                "400 Bad Request",
-                "application/json",
-                br#"{"ok":false,"error":"Missing multipart boundary"}"#,
-            );
-            return;
-        };
-
+    if let Some(boundary) = mp_boundary {
         let result = parse_multipart_stream(&mut body, &boundary, content_length, shared);
         let stream = body.into_inner();
         match result {
             Ok((files, texts)) => {
+                if shared.shutdown.load(Ordering::SeqCst) {
+                    for f in &files {
+                        let _ = fs::remove_file(&f.path);
+                    }
+                    return;
+                }
                 if files.is_empty() && texts.is_empty() {
                     let _ = write_simple_response(
                         stream,
@@ -1330,6 +1447,9 @@ fn handle_receive_upload(stream: &mut TcpStream, head: &HttpHead, shared: &Arc<R
                     shared.emitter.on_files(files.clone(), total_count);
                 }
                 for text in &texts {
+                    if shared.shutdown.load(Ordering::SeqCst) {
+                        break;
+                    }
                     let is_url = is_http_url(text);
                     shared.emitter.on_text(text.clone(), is_url);
                 }
@@ -1352,10 +1472,15 @@ fn handle_receive_upload(stream: &mut TcpStream, head: &HttpHead, shared: &Arc<R
                 );
             }
             Err(err) => {
+                let status = if err.contains("exceeds") || err.contains("Too many") || err.contains("too large") {
+                    "413 Payload Too Large"
+                } else {
+                    "400 Bad Request"
+                };
                 let err_json = serde_json::json!({ "ok": false, "error": err });
                 let _ = write_simple_response(
                     stream,
-                    "400 Bad Request",
+                    status,
                     "application/json",
                     err_json.to_string().as_bytes(),
                 );
@@ -1426,6 +1551,9 @@ fn handle_receive_upload(stream: &mut TcpStream, head: &HttpHead, shared: &Arc<R
             return;
         }
 
+        if shared.shutdown.load(Ordering::SeqCst) {
+            return;
+        }
         let is_url = is_http_url(&raw_text);
         shared.touch();
         shared.emitter.on_text(raw_text, is_url);
@@ -1467,10 +1595,14 @@ impl HttpHead {
     }
 }
 
-fn read_http_head(stream: &mut TcpStream) -> Option<HttpHead> {
+fn read_http_head(stream: &mut TcpStream, shutdown: &AtomicBool) -> Option<HttpHead> {
+    let deadline = Instant::now() + HEADER_READ_DEADLINE;
     let mut buf = Vec::with_capacity(2048);
     let mut tmp = [0u8; 2048];
     let split = loop {
+        if shutdown.load(Ordering::SeqCst) || Instant::now() >= deadline {
+            return None;
+        }
         if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             break pos;
         }
@@ -1604,7 +1736,13 @@ impl<'a> BodyReader<'a> {
                     })?;
                     if sz == 0 {
                         self.chunk_done = true;
-                        let _ = self.read_line_crlf();
+                        let trailer = self.read_line_crlf()?;
+                        if !trailer.is_empty() {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "Unexpected chunk trailer",
+                            ));
+                        }
                         0
                     } else {
                         self.chunk_remaining = sz;
@@ -1612,7 +1750,13 @@ impl<'a> BodyReader<'a> {
                         let r = self.raw_read(&mut out[..take])?;
                         self.chunk_remaining -= r;
                         if self.chunk_remaining == 0 {
-                            let _ = self.read_line_crlf();
+                            let crlf = self.read_line_crlf()?;
+                            if !crlf.is_empty() {
+                                return Err(std::io::Error::new(
+                                    std::io::ErrorKind::InvalidData,
+                                    "Missing CRLF after chunk payload",
+                                ));
+                            }
                         }
                         r
                     }
@@ -1621,7 +1765,13 @@ impl<'a> BodyReader<'a> {
                     let r = self.raw_read(&mut out[..take])?;
                     self.chunk_remaining -= r;
                     if self.chunk_remaining == 0 {
-                        let _ = self.read_line_crlf();
+                        let crlf = self.read_line_crlf()?;
+                        if !crlf.is_empty() {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "Missing CRLF after chunk payload",
+                            ));
+                        }
                     }
                     r
                 }
@@ -1654,6 +1804,32 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
+fn cleanup_partial_files(files: &[ReceivedFileInfo]) {
+    for f in files {
+        let _ = fs::remove_file(&f.path);
+    }
+}
+
+fn find_boundary_with_suffix(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() + 2 {
+        return None;
+    }
+    let mut offset = 0usize;
+    while let Some(rel) = find_bytes(&haystack[offset..], needle) {
+        let pos = offset + rel;
+        let after = pos + needle.len();
+        if after + 2 > haystack.len() {
+            return None;
+        }
+        let sfx = &haystack[after..after + 2];
+        if sfx == b"\r\n" || sfx == b"--" {
+            return Some(pos);
+        }
+        offset = pos + 1;
+    }
+    None
+}
+
 fn parse_multipart_stream(
     body: &mut BodyReader<'_>,
     boundary: &str,
@@ -1677,14 +1853,14 @@ fn parse_multipart_stream(
         Ok(n)
     };
 
-    // 1. Seek initial `--<boundary>`.
+    // 1. Seek initial `--<boundary>` followed immediately by `\r\n` or `--`.
     loop {
-        if let Some(pos) = find_bytes(&buf, &first_boundary) {
+        if let Some(pos) = find_boundary_with_suffix(&buf, &first_boundary) {
             buf.drain(..pos + first_boundary.len());
             break;
         }
         if buf.len() > first_boundary.len() * 2 + 1024 {
-            let keep = first_boundary.len();
+            let keep = first_boundary.len() + 2;
             let drain_to = buf.len() - keep;
             buf.drain(..drain_to);
         }
@@ -1744,29 +1920,62 @@ fn parse_multipart_stream(
             .unwrap_or(false);
 
         if is_file {
+            let existing_count = shared.received_files_count.load(Ordering::Acquire);
+            if existing_count + files.len() >= MAX_UPLOAD_FILES {
+                cleanup_partial_files(&files);
+                return Err("Too many files in this receive session".to_string());
+            }
+
             let safe_name = sanitize_received_filename(raw_filename.as_deref().unwrap_or("file"));
-            fs::create_dir_all(&shared.dest_dir)
-                .map_err(|e| format!("Couldn't create receive folder: {e}"))?;
-            let (dest_path, mut file, final_name) = create_unique_file(&shared.dest_dir, &safe_name)?;
+            if let Err(e) = fs::create_dir_all(&shared.dest_dir) {
+                cleanup_partial_files(&files);
+                return Err(format!("Couldn't create receive folder: {e}"));
+            }
+            let (dest_path, mut file, final_name) = match create_unique_file(&shared.dest_dir, &safe_name) {
+                Ok(v) => v,
+                Err(e) => {
+                    cleanup_partial_files(&files);
+                    return Err(e);
+                }
+            };
 
             let mut written_bytes: u64 = 0;
             let write_res: Result<(), String> = (|| {
                 loop {
-                    if let Some(pos) = find_bytes(&buf, &delim) {
+                    if let Some(pos) = find_boundary_with_suffix(&buf, &delim) {
                         if pos > 0 {
+                            let next_file_sz = written_bytes.saturating_add(pos as u64);
+                            if next_file_sz > MAX_UPLOAD_FILE_BYTES {
+                                return Err("File exceeds maximum upload size".to_string());
+                            }
+                            let next_sess_sz = shared.received_total_bytes.load(Ordering::Acquire).saturating_add(pos as u64);
+                            if next_sess_sz > MAX_SESSION_UPLOAD_BYTES {
+                                return Err("Session exceeds maximum upload size".to_string());
+                            }
                             file.write_all(&buf[..pos])
                                 .map_err(|e| format!("Failed saving file: {e}"))?;
-                            written_bytes = written_bytes.saturating_add(pos as u64);
+                            written_bytes = next_file_sz;
+                            shared.received_total_bytes.fetch_add(pos as u64, Ordering::AcqRel);
                             shared.touch();
                         }
                         buf.drain(..pos + delim.len());
                         break;
                     }
-                    if buf.len() > delim.len() {
-                        let flush_len = buf.len() - delim.len();
+                    let keep_tail = delim.len() + 2;
+                    if buf.len() > keep_tail {
+                        let flush_len = buf.len() - keep_tail;
+                        let next_file_sz = written_bytes.saturating_add(flush_len as u64);
+                        if next_file_sz > MAX_UPLOAD_FILE_BYTES {
+                            return Err("File exceeds maximum upload size".to_string());
+                        }
+                        let next_sess_sz = shared.received_total_bytes.load(Ordering::Acquire).saturating_add(flush_len as u64);
+                        if next_sess_sz > MAX_SESSION_UPLOAD_BYTES {
+                            return Err("Session exceeds maximum upload size".to_string());
+                        }
                         file.write_all(&buf[..flush_len])
                             .map_err(|e| format!("Failed saving file: {e}"))?;
-                        written_bytes = written_bytes.saturating_add(flush_len as u64);
+                        written_bytes = next_file_sz;
+                        shared.received_total_bytes.fetch_add(flush_len as u64, Ordering::AcqRel);
                         buf.drain(..flush_len);
                         shared.touch();
 
@@ -1793,6 +2002,8 @@ fn parse_multipart_stream(
             drop(file);
             if let Err(err) = write_res {
                 let _ = fs::remove_file(&dest_path);
+                shared.received_total_bytes.fetch_sub(written_bytes, Ordering::AcqRel);
+                cleanup_partial_files(&files);
                 return Err(err);
             }
 
@@ -1810,17 +2021,19 @@ fn parse_multipart_stream(
                 Some("text") | Some("url") | Some("note") | Some("message")
             );
             loop {
-                if let Some(pos) = find_bytes(&buf, &delim) {
+                if let Some(pos) = find_boundary_with_suffix(&buf, &delim) {
                     if keep_value && value_bytes.len() + pos <= MAX_TEXT_BYTES {
                         value_bytes.extend_from_slice(&buf[..pos]);
                     }
                     buf.drain(..pos + delim.len());
                     break;
                 }
-                if buf.len() > delim.len() {
-                    let take = buf.len() - delim.len();
+                let keep_tail = delim.len() + 2;
+                if buf.len() > keep_tail {
+                    let take = buf.len() - keep_tail;
                     if keep_value {
                         if value_bytes.len() + take > MAX_TEXT_BYTES {
+                            cleanup_partial_files(&files);
                             return Err("Text field is too large".to_string());
                         }
                         value_bytes.extend_from_slice(&buf[..take]);
@@ -1828,6 +2041,7 @@ fn parse_multipart_stream(
                     buf.drain(..take);
                 }
                 if read_more(body, &mut buf, &mut tmp)? == 0 {
+                    cleanup_partial_files(&files);
                     return Err("Upload ended unexpectedly in text field".to_string());
                 }
             }
@@ -1880,8 +2094,31 @@ fn validate_session_token<'a>(path_only: &'a str, token: &str) -> Option<&'a str
     Some(subpath)
 }
 
+/// Quote-aware header parameter parser so `filename="a;b.jpg"` never splits inside quotes.
 fn extract_header_param(header: &str, param_name: &str) -> Option<String> {
-    for part in header.split(';').skip(1) {
+    let mut parts: Vec<&str> = Vec::new();
+    let mut start = 0usize;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (i, ch) in header.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_quotes {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            in_quotes = !in_quotes;
+        } else if ch == ';' && !in_quotes {
+            parts.push(&header[start..i]);
+            start = i + 1;
+        }
+    }
+    parts.push(&header[start..]);
+
+    for part in parts.into_iter().skip(1) {
         let trimmed = part.trim();
         let Some((k, v)) = trimmed.split_once('=') else {
             continue;
@@ -1981,14 +2218,17 @@ fn sanitize_received_filename(raw: &str) -> String {
         trimmed.to_string()
     };
 
-    // Guard against reserved Windows device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9).
-    let upper_stem = split_stem_ext(&name).0.to_ascii_uppercase();
+    // Guard against reserved Windows device names (CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM1-9, LPT1-9).
+    // Windows checks the portion before the FIRST dot (trimmed of trailing spaces).
+    let first_seg = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
     let is_reserved = matches!(
-        upper_stem.as_str(),
+        first_seg.as_str(),
         "CON"
             | "PRN"
             | "AUX"
             | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
             | "COM1"
             | "COM2"
             | "COM3"
@@ -2554,9 +2794,21 @@ mod tests {
         assert_eq!(sanitize_received_filename(r"C:\Users\bob\..\secret.txt"), "secret.txt");
         assert_eq!(sanitize_received_filename("bad\0name:<>\"|?*.png"), "badname_______.png");
         assert_eq!(sanitize_received_filename("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_received_filename("CON.tar.gz"), "_CON.tar.gz");
+        assert_eq!(sanitize_received_filename("CON .txt"), "_CON .txt");
+        assert_eq!(sanitize_received_filename("CONIN$"), "_CONIN$");
         assert_eq!(sanitize_received_filename("nul"), "_nul");
         assert_eq!(sanitize_received_filename("..."), "file");
         assert_eq!(sanitize_received_filename("photo.jpg...   "), "photo.jpg");
+
+        // Quote-aware header param parser must preserve semicolons inside quotes.
+        assert_eq!(
+            extract_header_param(
+                r#"form-data; name="file"; filename="a;b.jpg""#,
+                "filename"
+            ).as_deref(),
+            Some("a;b.jpg")
+        );
     }
 
     #[test]
@@ -2630,7 +2882,28 @@ mod tests {
             format!("GET /{token}/receive HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes(),
         );
         assert!(page.starts_with("HTTP/1.1 200 OK"), "got: {page}");
+        assert!(page.contains("Content-Security-Policy:"), "missing CSP");
+        assert!(page.contains("X-Frame-Options: DENY"), "missing XFO");
+        assert!(page.contains("X-Content-Type-Options: nosniff"), "missing nosniff");
+        assert!(page.contains("Referrer-Policy: no-referrer"), "missing referrer policy");
         assert!(page.contains("Select Photos / Files"));
+
+        // Dual Transfer-Encoding + Content-Length must be rejected with 400.
+        let dual = http_raw_exchange(
+            port,
+            format!("POST /{token}/upload HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\nhi").as_bytes(),
+        );
+        assert!(dual.starts_with("HTTP/1.1 400 Bad Request"), "got: {dual}");
+
+        // Chunked upload works cleanly.
+        let chunked_body = "2\r\nhi\r\n0\r\n\r\n";
+        let chunked_req = format!(
+            "POST /{token}/upload HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n{chunked_body}"
+        );
+        let chunked_resp = http_raw_exchange(port, chunked_req.as_bytes());
+        assert!(chunked_resp.starts_with("HTTP/1.1 200 OK"), "got: {chunked_resp}");
+        assert_eq!(log.texts.lock().unwrap().last().unwrap().0, "hi");
+        log.texts.lock().unwrap().clear();
 
         // 3. Multi-file streaming upload (with duplicate filename + traversal attempt + >150KB binary).
         let boundary = "----GeminiBoundary123";

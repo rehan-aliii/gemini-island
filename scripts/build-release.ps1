@@ -34,11 +34,11 @@ if (-not (Test-Path $PortableSrc)) {
     throw "Expected portable release binary not found at: $PortableSrc"
 }
 
-$InstallerSrc = Get-ChildItem -Path $NsisOutDir -Filter "*-setup.exe" -File |
+$InstallerSrc = Get-ChildItem -Path $NsisOutDir -Filter "*_${Version}_*-setup.exe" -File |
     Sort-Object LastWriteTime -Descending |
     Select-Object -First 1
 if (-not $InstallerSrc) {
-    throw "Expected NSIS installer (*-setup.exe) not found in: $NsisOutDir"
+    throw "Expected NSIS installer (*_${Version}_*-setup.exe) not found in: $NsisOutDir"
 }
 
 Write-Host "[2/4] Staging release artifacts in dist-release/ (local-only, gitignored)..."

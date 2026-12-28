@@ -226,11 +226,8 @@ fn save_config_to_disk(cfg: &WeatherConfig) -> Result<(), String> {
     let Some(path) = config_path() else {
         return Err("APPDATA directory unavailable".to_string());
     };
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Create dir failed: {e}"))?;
-    }
     let json = serde_json::to_string_pretty(cfg).map_err(|e| format!("Serialize error: {e}"))?;
-    fs::write(&path, json).map_err(|e| format!("Write config failed: {e}"))
+    crate::window::write_atomic(&path, json.as_bytes()).map_err(|e| format!("Write config failed: {e}"))
 }
 
 fn load_cache_from_disk() -> WeatherCacheFile {
@@ -253,11 +250,8 @@ fn save_cache_to_disk(cache: &WeatherCacheFile) {
     let Some(path) = cache_path() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     if let Ok(json) = serde_json::to_string(cache) {
-        let _ = fs::write(&path, json);
+        let _ = crate::window::write_atomic(&path, json.as_bytes());
     }
 }
 
@@ -758,6 +752,16 @@ fn fetch_nws(
         state.nws_grids.lock().unwrap().insert(key.clone(), g.clone());
         g
     };
+
+    let is_valid_nws_url = |u: &str| {
+        url::Url::parse(u)
+            .map(|p| p.scheme() == "https" && p.host_str().map(|h| h.eq_ignore_ascii_case("api.weather.gov")).unwrap_or(false))
+            .unwrap_or(false)
+    };
+    if !is_valid_nws_url(&grid.forecast_hourly) || !is_valid_nws_url(&grid.forecast) {
+        state.nws_grids.lock().unwrap().remove(&key);
+        return Err("NWS returned an unexpected forecast URL.".to_string());
+    }
 
     let hourly_resp = client
         .get(&grid.forecast_hourly)
@@ -1500,6 +1504,9 @@ pub async fn get_weather(
     location: Option<WeatherLocation>,
     state: State<'_, WeatherState>,
 ) -> Result<WeatherData, String> {
+    if crate::is_demo_mode() {
+        return Err("Weather network requests are disabled in demo mode.".into());
+    }
     let target = location.unwrap_or_else(|| get_or_load_config(&state).active);
     let loc_key = target.key();
 
@@ -1575,6 +1582,9 @@ pub async fn get_weather(
 
 #[tauri::command]
 pub async fn search_weather_locations(query: String) -> Result<Vec<WeatherLocation>, String> {
+    if crate::is_demo_mode() {
+        return Ok(Vec::new());
+    }
     let q = query.trim().to_string();
     if q.len() < 2 {
         return Ok(Vec::new());

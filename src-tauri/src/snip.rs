@@ -106,12 +106,13 @@ mod win32_snip {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-        GetSystemMetrics, LoadCursorW, PostQuitMessage, RegisterClassExW, SetCursor,
+        GetSystemMetrics, IsWindow, LoadCursorW, PostQuitMessage, RegisterClassExW, SetCursor,
         SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
         HWND_TOPMOST, IDC_CROSS, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-        SM_YVIRTUALSCREEN, SWP_SHOWWINDOW, SW_SHOW, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
-        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
-        WM_SETCURSOR, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+        SM_YVIRTUALSCREEN, SWP_SHOWWINDOW, SW_SHOW, WM_CANCELMODE, WM_CAPTURECHANGED, WM_DESTROY,
+        WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+        WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_POPUP, WS_VISIBLE,
     };
 
     const CF_DIB: u32 = 8;
@@ -176,36 +177,36 @@ mod win32_snip {
                         SelectObject(self.hdc_back, self.old_back);
                         self.old_back = null_mut();
                     }
-                    if !self.hbmp_back.is_null() {
-                        DeleteObject(self.hbmp_back);
-                        self.hbmp_back = null_mut();
-                    }
                     DeleteDC(self.hdc_back);
                     self.hdc_back = null_mut();
+                }
+                if !self.hbmp_back.is_null() {
+                    DeleteObject(self.hbmp_back);
+                    self.hbmp_back = null_mut();
                 }
                 if !self.hdc_dim.is_null() {
                     if !self.old_dim.is_null() {
                         SelectObject(self.hdc_dim, self.old_dim);
                         self.old_dim = null_mut();
                     }
-                    if !self.hbmp_dim.is_null() {
-                        DeleteObject(self.hbmp_dim);
-                        self.hbmp_dim = null_mut();
-                    }
                     DeleteDC(self.hdc_dim);
                     self.hdc_dim = null_mut();
+                }
+                if !self.hbmp_dim.is_null() {
+                    DeleteObject(self.hbmp_dim);
+                    self.hbmp_dim = null_mut();
                 }
                 if !self.hdc_orig.is_null() {
                     if !self.old_orig.is_null() {
                         SelectObject(self.hdc_orig, self.old_orig);
                         self.old_orig = null_mut();
                     }
-                    if !self.hbmp_orig.is_null() {
-                        DeleteObject(self.hbmp_orig);
-                        self.hbmp_orig = null_mut();
-                    }
                     DeleteDC(self.hdc_orig);
                     self.hdc_orig = null_mut();
+                }
+                if !self.hbmp_orig.is_null() {
+                    DeleteObject(self.hbmp_orig);
+                    self.hbmp_orig = null_mut();
                 }
             }
         }
@@ -334,6 +335,14 @@ mod win32_snip {
                 });
                 DestroyWindow(hwnd);
                 0
+            }
+            WM_CANCELMODE | WM_CAPTURECHANGED => {
+                OVERLAY.with(|cell| {
+                    if let Some(st) = cell.borrow_mut().as_mut() {
+                        st.dragging = false;
+                    }
+                });
+                DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             WM_KEYDOWN => {
                 if wparam == VK_ESCAPE as usize {
@@ -485,7 +494,10 @@ mod win32_snip {
             if OpenClipboard(null_mut()) == 0 {
                 return false;
             }
-            EmptyClipboard();
+            if EmptyClipboard() == 0 {
+                CloseClipboard();
+                return false;
+            }
 
             let hmem = GlobalAlloc(GHND, total_size);
             if hmem.is_null() {
@@ -533,6 +545,9 @@ mod win32_snip {
 
             GlobalUnlock(hmem);
             let res = SetClipboardData(CF_DIB, hmem);
+            if res.is_null() {
+                let _ = windows_sys::Win32::Foundation::GlobalFree(hmem);
+            }
             CloseClipboard();
             !res.is_null()
         }
@@ -609,25 +624,29 @@ mod win32_snip {
                 let hbmp = CreateCompatibleBitmap(hdc_screen, vw, vh);
                 let ok = if !hdc_mem.is_null() && !hbmp.is_null() {
                     let old = SelectObject(hdc_mem, hbmp);
-                    BitBlt(hdc_mem, 0, 0, vw, vh, hdc_screen, vx, vy, SRCCOPY | CAPTUREBLT);
-                    let mut bi: BITMAPINFO = std::mem::zeroed();
-                    bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-                    bi.bmiHeader.biWidth = vw;
-                    bi.bmiHeader.biHeight = -vh; // top-down
-                    bi.bmiHeader.biPlanes = 1;
-                    bi.bmiHeader.biBitCount = 32;
-                    bi.bmiHeader.biCompression = BI_RGB;
-                    let lines = GetDIBits(
-                        hdc_mem,
-                        hbmp,
-                        0,
-                        vh as u32,
-                        orig_bgra.as_mut_ptr() as *mut core::ffi::c_void,
-                        &mut bi,
-                        DIB_RGB_COLORS,
-                    );
+                    let blt_ok = BitBlt(hdc_mem, 0, 0, vw, vh, hdc_screen, vx, vy, SRCCOPY | CAPTUREBLT) != 0;
+                    let lines = if blt_ok {
+                        let mut bi: BITMAPINFO = std::mem::zeroed();
+                        bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+                        bi.bmiHeader.biWidth = vw;
+                        bi.bmiHeader.biHeight = -vh; // top-down
+                        bi.bmiHeader.biPlanes = 1;
+                        bi.bmiHeader.biBitCount = 32;
+                        bi.bmiHeader.biCompression = BI_RGB;
+                        GetDIBits(
+                            hdc_mem,
+                            hbmp,
+                            0,
+                            vh as u32,
+                            orig_bgra.as_mut_ptr() as *mut core::ffi::c_void,
+                            &mut bi,
+                            DIB_RGB_COLORS,
+                        )
+                    } else {
+                        0
+                    };
                     SelectObject(hdc_mem, old);
-                    lines > 0
+                    blt_ok && lines > 0
                 } else {
                     false
                 };
@@ -696,11 +715,27 @@ mod win32_snip {
 
         let hdc_back = unsafe { CreateCompatibleDC(hdc_screen) };
         let hbmp_back = unsafe { CreateCompatibleBitmap(hdc_screen, vw, vh) };
-        let old_back = if !hdc_back.is_null() && !hbmp_back.is_null() {
-            unsafe { SelectObject(hdc_back, hbmp_back) }
-        } else {
-            null_mut()
-        };
+        if hdc_back.is_null() || hbmp_back.is_null() {
+            unsafe {
+                if !hdc_back.is_null() {
+                    DeleteDC(hdc_back);
+                }
+                if !hbmp_back.is_null() {
+                    DeleteObject(hbmp_back);
+                }
+                SelectObject(hdc_dim, old_dim);
+                DeleteObject(hbmp_dim);
+                DeleteDC(hdc_dim);
+                SelectObject(hdc_orig, old_orig);
+                DeleteObject(hbmp_orig);
+                DeleteDC(hdc_orig);
+                ReleaseDC(null_mut(), hdc_screen);
+            }
+            drop(orig_bgra);
+            crate::window::restore_pill_after_snip(&app, false);
+            return SnipResult::err("Failed to allocate snip backbuffer.");
+        }
+        let old_back = unsafe { SelectObject(hdc_back, hbmp_back) };
         unsafe { ReleaseDC(null_mut(), hdc_screen) };
 
         let font_name = wide("Segoe UI");
@@ -791,6 +826,9 @@ mod win32_snip {
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
+            }
+            if IsWindow(hwnd) != 0 {
+                DestroyWindow(hwnd);
             }
         }
 

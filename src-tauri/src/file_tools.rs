@@ -109,9 +109,31 @@ impl ConvertResult {
     }
 }
 
+fn find_ffmpeg_in_path() -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    let exe_name = if cfg!(target_os = "windows") {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    for dir in std::env::split_paths(&path_var) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let candidate = dir.join(exe_name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 fn check_ffmpeg() -> bool {
     *FFMPEG_AVAILABLE.get_or_init(|| {
-        let mut cmd = Command::new("ffmpeg");
+        let Some(ffmpeg_path) = find_ffmpeg_in_path() else {
+            return false;
+        };
+        let mut cmd = Command::new(ffmpeg_path);
         cmd.arg("-version")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
@@ -168,9 +190,14 @@ fn timestamp_tag() -> String {
     }
 }
 
-fn unique_output_path(stem: &str, ext: &str) -> Result<PathBuf, String> {
-    let dir = output_dir()?;
-    let safe_stem: String = stem
+fn sanitize_output_stem(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| c != '\0' && !c.is_control())
+        .collect();
+    let trimmed = cleaned.trim().trim_end_matches(|c| c == '.' || c == ' ');
+    let replaced: String = trimmed
+        .replace("..", "_")
         .chars()
         .map(|c| {
             if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
@@ -180,19 +207,56 @@ fn unique_output_path(stem: &str, ext: &str) -> Result<PathBuf, String> {
             }
         })
         .collect();
-    let base = if safe_stem.trim().is_empty() {
-        "converted"
-    } else {
-        safe_stem.trim()
-    };
-    let clean_ext = ext.trim_start_matches('.');
-    let mut candidate = dir.join(format!("{base}.{clean_ext}"));
-    let mut idx = 1u32;
-    while candidate.exists() {
-        candidate = dir.join(format!("{base}_{idx}.{clean_ext}"));
-        idx += 1;
+    let mut base = replaced.trim().trim_end_matches(|c| c == '.' || c == ' ').to_string();
+    if base.is_empty() || base == "." || base == ".." {
+        base = "converted".to_string();
     }
-    Ok(candidate)
+    let first_seg = base.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    if matches!(
+        first_seg.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    ) {
+        base = format!("_{base}");
+    }
+    if base.chars().count() > 150 {
+        base = base.chars().take(150).collect();
+    }
+    base
+}
+
+fn unique_output_path(stem: &str, ext: &str) -> Result<PathBuf, String> {
+    let dir = output_dir()?;
+    let base = sanitize_output_stem(stem);
+    let clean_ext = ext.trim_start_matches('.');
+    for idx in 0..1000u32 {
+        let name = if idx == 0 {
+            format!("{base}.{clean_ext}")
+        } else {
+            format!("{base}_{idx}.{clean_ext}")
+        };
+        let candidate = dir.join(name);
+        if !candidate.exists() {
+            return Ok(candidate);
+        }
+    }
+    Err("Too many converted files with the same name.".into())
+}
+
+fn load_image_limited(path: &Path) -> Result<DynamicImage, String> {
+    let mut reader = image::ImageReader::open(path)
+        .map_err(|e| format!("Couldn't open image: {e}"))?
+        .with_guessed_format()
+        .map_err(|e| format!("Couldn't detect image format: {e}"))?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(12_000);
+    limits.max_image_height = Some(12_000);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    reader
+        .decode()
+        .map_err(|e| format!("Couldn't decode image: {e}"))
 }
 
 fn stem_of(path: &Path) -> String {
@@ -210,6 +274,9 @@ fn ext_lower(path: &Path) -> String {
 
 /// Flattens an image with possible transparency onto a solid white RGB background.
 fn flatten_to_rgb(img: &DynamicImage) -> image::RgbImage {
+    if let Some(rgb) = img.as_rgb8() {
+        return rgb.clone();
+    }
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
     let mut rgb = image::RgbImage::new(w, h);
@@ -295,7 +362,7 @@ fn resize_if_larger(img: DynamicImage, max_side: u32) -> DynamicImage {
 
 fn convert_image(path: &Path, action: &str, app: Option<&AppHandle>) -> Result<(PathBuf, String), String> {
     emit_progress(app, 20, "Decoding image…");
-    let img = image::open(path).map_err(|e| format!("Couldn't decode image: {e}"))?;
+    let img = load_image_limited(path)?;
     let stem = stem_of(path);
     let orig_ext = ext_lower(path);
 
@@ -374,7 +441,7 @@ fn images_to_pdf(paths: &[PathBuf], app: Option<&AppHandle>) -> Result<(PathBuf,
         let pct = 15 + (((idx as f64) / (total as f64)) * 70.0) as u8;
         emit_progress(app, pct, &format!("Adding image {} of {}…", idx + 1, total));
 
-        let img = image::open(path).map_err(|e| format!("Couldn't decode image: {e}"))?;
+        let img = load_image_limited(path)?;
         let rgb = flatten_to_rgb(&img);
         drop(img);
         let (pw, ph) = rgb.dimensions();
@@ -479,13 +546,44 @@ fn compress_pdf(path: &Path, app: Option<&AppHandle>) -> Result<(PathBuf, String
     Ok((out, "Compressed PDF".to_string()))
 }
 
+fn collect_inherited_page_attrs(
+    doc: &Document,
+    page_id: ObjectId,
+) -> Vec<(Vec<u8>, Object)> {
+    const INHERITABLE: &[&[u8]] = &[b"MediaBox", b"CropBox", b"Resources", b"Rotate"];
+    let mut found: Vec<(Vec<u8>, Object)> = Vec::new();
+    let mut seen_keys: HashSet<Vec<u8>> = HashSet::new();
+    let mut cur_id = Some(page_id);
+    let mut depth = 0usize;
+    while let Some(id) = cur_id {
+        if depth > 64 {
+            break;
+        }
+        depth += 1;
+        let Ok(dict) = doc.get_dictionary(id) else {
+            break;
+        };
+        for &key in INHERITABLE {
+            if !seen_keys.contains(key) {
+                if let Ok(val) = dict.get(key) {
+                    seen_keys.insert(key.to_vec());
+                    found.push((key.to_vec(), val.clone()));
+                }
+            }
+        }
+        cur_id = dict.get(b"Parent").ok().and_then(|o| o.as_reference().ok());
+    }
+    found
+}
+
 fn merge_pdfs(paths: &[PathBuf], app: Option<&AppHandle>) -> Result<(PathBuf, String), String> {
     if paths.len() < 2 {
         return Err("Drop at least 2 PDFs to merge.".into());
     }
     let mut max_id = 1u32;
     let mut doc_objects: BTreeMap<ObjectId, Object> = BTreeMap::new();
-    let mut all_pages: BTreeMap<ObjectId, Object> = BTreeMap::new();
+    // Preserve exact document & page order (never rely on BTreeMap<ObjectId> order).
+    let mut all_pages: Vec<(ObjectId, lopdf::Dictionary)> = Vec::new();
 
     let total = paths.len();
     for (idx, path) in paths.iter().enumerate() {
@@ -497,10 +595,15 @@ fn merge_pdfs(paths: &[PathBuf], app: Option<&AppHandle>) -> Result<(PathBuf, St
         doc.renumber_objects_with(max_id);
         max_id = doc.max_id + 1;
 
-        let pages = doc.get_pages();
+        let pages = doc.get_pages(); // BTreeMap<page_num, ObjectId>
         for (_, page_id) in pages {
-            if let Ok(obj) = doc.get_object(page_id) {
-                all_pages.insert(page_id, obj.clone());
+            if let Ok(mut dict) = doc.get_dictionary(page_id).cloned() {
+                for (k, v) in collect_inherited_page_attrs(&doc, page_id) {
+                    if !dict.has(&k) {
+                        dict.set(k, v);
+                    }
+                }
+                all_pages.push((page_id, dict));
             }
         }
         doc_objects.extend(doc.objects);
@@ -509,7 +612,7 @@ fn merge_pdfs(paths: &[PathBuf], app: Option<&AppHandle>) -> Result<(PathBuf, St
     emit_progress(app, 82, "Merging pages…");
     let mut merged = Document::with_version("1.5");
     let mut catalog_object: Option<(ObjectId, Object)> = None;
-    let mut pages_object: Option<(ObjectId, Object)> = None;
+    let mut pages_id_opt: Option<ObjectId> = None;
 
     for (object_id, object) in doc_objects {
         match object.type_name().unwrap_or(b"") {
@@ -519,15 +622,8 @@ fn merge_pdfs(paths: &[PathBuf], app: Option<&AppHandle>) -> Result<(PathBuf, St
                 }
             }
             b"Pages" => {
-                if let Ok(dict) = object.as_dict() {
-                    let dict = dict.clone();
-                    if let Some((_, ref mut existing)) = pages_object {
-                        if let Ok(existing_dict) = existing.as_dict_mut() {
-                            existing_dict.extend(&dict);
-                        }
-                    } else {
-                        pages_object = Some((object_id, Object::Dictionary(dict)));
-                    }
+                if pages_id_opt.is_none() {
+                    pages_id_opt = Some(object_id);
                 }
             }
             b"Page" | b"Outlines" | b"Outline" => {}
@@ -537,7 +633,7 @@ fn merge_pdfs(paths: &[PathBuf], app: Option<&AppHandle>) -> Result<(PathBuf, St
         }
     }
 
-    let Some((pages_id, pages_obj)) = pages_object else {
+    let Some(pages_id) = pages_id_opt else {
         return Err("Failed to locate PDF Pages root.".into());
     };
     let Some((catalog_id, catalog_obj)) = catalog_object else {
@@ -545,18 +641,14 @@ fn merge_pdfs(paths: &[PathBuf], app: Option<&AppHandle>) -> Result<(PathBuf, St
     };
 
     let mut page_refs: Vec<Object> = Vec::with_capacity(all_pages.len());
-    for (page_id, page_obj) in all_pages {
-        if let Ok(mut dict) = page_obj.as_dict().cloned() {
-            dict.set("Parent", pages_id);
-            merged.objects.insert(page_id, Object::Dictionary(dict));
-            page_refs.push(Object::Reference(page_id));
-        }
+    for (page_id, mut dict) in all_pages {
+        dict.set("Parent", pages_id);
+        merged.objects.insert(page_id, Object::Dictionary(dict));
+        page_refs.push(Object::Reference(page_id));
     }
 
-    let mut pages_dict = pages_obj
-        .as_dict()
-        .cloned()
-        .map_err(|_| "Invalid PDF Pages dictionary.".to_string())?;
+    let mut pages_dict = lopdf::Dictionary::new();
+    pages_dict.set("Type", "Pages");
     pages_dict.set("Count", page_refs.len() as i64);
     pages_dict.set("Kids", page_refs);
     merged
@@ -574,7 +666,7 @@ fn merge_pdfs(paths: &[PathBuf], app: Option<&AppHandle>) -> Result<(PathBuf, St
         .insert(catalog_id, Object::Dictionary(catalog_dict));
 
     merged.trailer.set("Root", catalog_id);
-    merged.max_id = merged.objects.len() as u32;
+    merged.max_id = merged.objects.keys().map(|(id, _)| *id).max().unwrap_or(1);
     merged.renumber_objects();
     merged.compress();
 
@@ -666,14 +758,29 @@ fn csv_to_json(path: &Path, app: Option<&AppHandle>) -> Result<(PathBuf, String)
 
     for r in rows.iter().skip(1) {
         let mut obj = serde_json::Map::new();
+        let mut header_counts: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
         for (i, h) in headers.iter().enumerate() {
-            let key = if h.trim().is_empty() {
+            let base_key = if h.trim().is_empty() {
                 format!("column_{}", i + 1)
             } else {
                 h.trim().to_string()
             };
+            let count = header_counts.entry(base_key.clone()).or_insert(0);
+            *count += 1;
+            let key = if *count > 1 {
+                format!("{base_key}_{count}")
+            } else {
+                base_key
+            };
             let cell = r.get(i).map(|s| s.as_str()).unwrap_or("");
-            let val = if let Ok(n) = cell.parse::<i64>() {
+            // Preserve leading-zero strings (e.g. ZIP codes `"01234"` / IDs `"007"`) as strings.
+            let is_leading_zero = cell.len() > 1
+                && (cell.starts_with('0') && !cell.starts_with("0.")
+                    || (cell.starts_with("-0") && !cell.starts_with("-0.")));
+            let val = if is_leading_zero {
+                serde_json::Value::String(cell.to_string())
+            } else if let Ok(n) = cell.parse::<i64>() {
                 serde_json::Value::Number(n.into())
             } else if let Ok(f) = cell.parse::<f64>() {
                 serde_json::Number::from_f64(f)
@@ -783,6 +890,21 @@ fn json_format(path: &Path, pretty: bool, app: Option<&AppHandle>) -> Result<(Pa
     ))
 }
 
+fn html_escape_basic(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 fn md_to_styled_html(path: &Path, app: Option<&AppHandle>) -> Result<(PathBuf, String), String> {
     emit_progress(app, 30, "Rendering Markdown…");
     let raw = fs::read_to_string(path).map_err(|e| format!("Couldn't read Markdown: {e}"))?;
@@ -791,17 +913,25 @@ fn md_to_styled_html(path: &Path, app: Option<&AppHandle>) -> Result<(PathBuf, S
     opts.insert(MdOptions::ENABLE_STRIKETHROUGH);
     opts.insert(MdOptions::ENABLE_TASKLISTS);
     opts.insert(MdOptions::ENABLE_FOOTNOTES);
-    let parser = MdParser::new_ext(&raw, opts);
+    // Strip/escape raw inline HTML blocks so converted documents cannot inject scripts.
+    let parser = MdParser::new_ext(&raw, opts).filter_map(|ev| match ev {
+        pulldown_cmark::Event::Html(html) | pulldown_cmark::Event::InlineHtml(html) => {
+            Some(pulldown_cmark::Event::Text(html))
+        }
+        other => Some(other),
+    });
     let mut body = String::new();
     md_html::push_html(&mut body, parser);
 
-    let title = stem_of(path);
+    let title_raw = stem_of(path);
+    let title = html_escape_basic(&title_raw);
     let doc = format!(
         r#"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline';" />
 <title>{title}</title>
 <style>
   :root {{ color-scheme: light dark; }}
@@ -840,7 +970,7 @@ fn md_to_styled_html(path: &Path, app: Option<&AppHandle>) -> Result<(PathBuf, S
     );
 
     emit_progress(app, 85, "Saving HTML…");
-    let out = unique_output_path(&title, "html")?;
+    let out = unique_output_path(&title_raw, "html")?;
     fs::write(&out, doc).map_err(|e| format!("Failed to save HTML: {e}"))?;
     Ok((out, "Converted MD → Styled HTML".to_string()))
 }
@@ -880,15 +1010,41 @@ fn wrap_text_lines(text: &str, max_chars: usize) -> Vec<String> {
             continue;
         }
         let mut cur = String::new();
+        let mut cur_len = 0usize;
         for word in raw_line.split_whitespace() {
+            let word_len = word.chars().count();
+            if word_len > max_chars {
+                if !cur.is_empty() {
+                    lines.push(std::mem::take(&mut cur));
+                    cur_len = 0;
+                }
+                let mut chunk = String::new();
+                let mut chunk_len = 0usize;
+                for ch in word.chars() {
+                    chunk.push(ch);
+                    chunk_len += 1;
+                    if chunk_len >= max_chars {
+                        lines.push(std::mem::take(&mut chunk));
+                        chunk_len = 0;
+                    }
+                }
+                if !chunk.is_empty() {
+                    cur = chunk;
+                    cur_len = chunk_len;
+                }
+                continue;
+            }
             if cur.is_empty() {
                 cur.push_str(word);
-            } else if cur.len() + 1 + word.len() <= max_chars {
+                cur_len = word_len;
+            } else if cur_len + 1 + word_len <= max_chars {
                 cur.push(' ');
                 cur.push_str(word);
+                cur_len += 1 + word_len;
             } else {
                 lines.push(std::mem::take(&mut cur));
                 cur.push_str(word);
+                cur_len = word_len;
             }
         }
         if !cur.is_empty() {
@@ -1045,11 +1201,14 @@ fn zip_files(paths: &[PathBuf], app: Option<&AppHandle>) -> Result<(PathBuf, Str
 }
 
 fn run_ffmpeg_action(path: &Path, action: &str, app: Option<&AppHandle>) -> Result<(PathBuf, String), String> {
-    if !check_ffmpeg() {
+    let Some(ffmpeg_path) = find_ffmpeg_in_path() else {
         return Err("ffmpeg is not installed on PATH.".into());
+    };
+    if !check_ffmpeg() {
+        return Err("ffmpeg is not available.".into());
     }
     let stem = stem_of(path);
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = Command::new(ffmpeg_path);
     cmd.arg("-y").arg("-i").arg(path);
     #[cfg(target_os = "windows")]
     {
@@ -1198,23 +1357,42 @@ pub async fn convert_tray_files(
 
 #[tauri::command]
 pub fn save_file_to_desktop(path: String) -> Result<String, String> {
+    if crate::is_demo_mode() {
+        return Ok("Desktop (demo)".into());
+    }
     let src = Path::new(path.trim());
     if !src.is_file() {
         return Err("Source file no longer exists.".into());
     }
+    // Restrict Desktop exports to app-owned output/receive/snip temp folders.
+    let canon_src = fs::canonicalize(src)
+        .map_err(|e| format!("Could not resolve source file: {e}"))?;
+    let allowed_roots = [
+        std::env::temp_dir().join("gemini-island-converted"),
+        std::env::temp_dir().join("gemini-island-received"),
+        std::env::temp_dir().join("gemini-island-snips"),
+    ];
+    let allowed = allowed_roots.iter().any(|root| {
+        fs::canonicalize(root)
+            .map(|r| canon_src.starts_with(&r))
+            .unwrap_or(false)
+    });
+    if !allowed {
+        return Err("Only Tray converted, snipped, or received files can be saved directly to Desktop.".into());
+    }
+
     let home = std::env::var_os("USERPROFILE")
         .map(PathBuf::from)
         .ok_or_else(|| "Could not locate user Desktop folder.".to_string())?;
-    let desktop = home.join("Desktop");
-    let target_dir = if desktop.is_dir() {
-        desktop
-    } else if let Some(od_root) = std::env::var_os("OneDrive").map(PathBuf::from) {
-        let od_desktop = od_root.join("Desktop");
-        if od_desktop.is_dir() {
-            od_desktop
-        } else {
-            return Err("Could not locate Desktop folder.".into());
-        }
+    let od_desktop = std::env::var_os("OneDrive")
+        .map(PathBuf::from)
+        .map(|od| od.join("Desktop"))
+        .filter(|p| p.is_dir());
+    let local_desktop = home.join("Desktop");
+    let target_dir = if let Some(d) = od_desktop {
+        d
+    } else if local_desktop.is_dir() {
+        local_desktop
     } else {
         let od = home.join("OneDrive").join("Desktop");
         if od.is_dir() {
@@ -1224,27 +1402,40 @@ pub fn save_file_to_desktop(path: String) -> Result<String, String> {
         }
     };
 
-    let file_name = src
+    let file_name = canon_src
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "output".into());
-    let stem = stem_of(Path::new(&file_name));
-    let ext = ext_lower(Path::new(&file_name));
+    let (stem, ext) = match file_name.rfind('.') {
+        Some(i) if i > 0 => (&file_name[..i], &file_name[i..]),
+        _ => (file_name.as_str(), ""),
+    };
 
-    let mut dest = target_dir.join(&file_name);
-    let mut idx = 2u32;
-    while dest.exists() {
-        let next_name = if ext.is_empty() {
-            format!("{stem} ({idx})")
+    let src_bytes = fs::File::open(&canon_src)
+        .map_err(|e| format!("Failed to open source file: {e}"))?;
+    for idx in 1..1000u32 {
+        let next_name = if idx == 1 {
+            file_name.clone()
         } else {
-            format!("{stem} ({idx}).{ext}")
+            format!("{stem} ({idx}){ext}")
         };
-        dest = target_dir.join(next_name);
-        idx += 1;
+        let dest = target_dir.join(next_name);
+        match fs::OpenOptions::new().write(true).create_new(true).open(&dest) {
+            Ok(mut out_f) => {
+                let mut reader = std::io::BufReader::new(src_bytes);
+                if let Err(e) = std::io::copy(&mut reader, &mut out_f) {
+                    drop(out_f);
+                    let _ = fs::remove_file(&dest);
+                    return Err(format!("Failed to save to Desktop: {e}"));
+                }
+                out_f.flush().map_err(|e| format!("Failed to flush file: {e}"))?;
+                return Ok(dest.to_string_lossy().into_owned());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Failed to save to Desktop: {e}")),
+        }
     }
-
-    fs::copy(src, &dest).map_err(|e| format!("Failed to save to Desktop: {e}"))?;
-    Ok(dest.to_string_lossy().into_owned())
+    Err("Too many duplicate files on Desktop.".into())
 }
 
 #[cfg(test)]
@@ -1362,5 +1553,68 @@ mod tests {
             let _ = fs::remove_file(p);
         }
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_hardened_output_sanitization_and_md_xss_escape() {
+        assert_eq!(sanitize_output_stem("CON.tar.gz"), "_CON.tar.gz");
+        assert_eq!(sanitize_output_stem("nul .txt"), "_nul .txt");
+        assert_eq!(sanitize_output_stem("report...   "), "report");
+        assert_eq!(sanitize_output_stem("a..b:<>|?*"), "a_b______");
+        assert_eq!(sanitize_output_stem("   "), "converted");
+
+        let dir = temp_dir("md_xss");
+        let md_in = dir.join("evil<script>.md");
+        let md_in = if fs::write(&md_in, "hello").is_ok() {
+            md_in
+        } else {
+            let alt = dir.join("xss_test.md");
+            fs::write(&alt, "# Heading\n\n<script>alert(1)</script>\n\n<img src=x onerror=alert(2)>").unwrap();
+            alt
+        };
+        if md_in.file_name().unwrap() != "xss_test.md" {
+            fs::write(&md_in, "# Heading\n\n<script>alert(1)</script>\n\n<img src=x onerror=alert(2)>").unwrap();
+        }
+        let (html_out, _) = md_to_styled_html(&md_in, None).unwrap();
+        let html = fs::read_to_string(&html_out).unwrap();
+        assert!(html.contains("Content-Security-Policy"));
+        assert!(!html.contains("<script>alert(1)</script>"));
+        assert!(!html.contains("<img src=x onerror=alert(2)>"));
+        let _ = fs::remove_file(&html_out);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_csv_preserves_leading_zeros_and_duplicate_headers() {
+        let dir = temp_dir("csv_edge");
+        let csv_in = dir.join("zips.csv");
+        fs::write(&csv_in, "zip,id,id\n01234,007,42\n0,99,100\n").unwrap();
+        let (json_out, _) = csv_to_json(&csv_in, None).unwrap();
+        let parsed: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&json_out).unwrap()).unwrap();
+        assert_eq!(parsed[0]["zip"], "01234");
+        assert_eq!(parsed[0]["id"], "007");
+        assert_eq!(parsed[0]["id_2"], 42);
+        assert_eq!(parsed[1]["zip"], 0);
+        let _ = fs::remove_file(&json_out);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_wrap_text_handles_long_words_and_unicode() {
+        let wrapped = wrap_text_lines("abcdefghij klm", 4);
+        assert_eq!(wrapped, vec!["abcd", "efgh", "ij", "klm"]);
+        let uni = wrap_text_lines("— — — — —", 5);
+        assert!(uni.iter().all(|l| l.chars().count() <= 5));
+    }
+
+    #[test]
+    fn test_save_file_to_desktop_rejects_outside_temp_roots() {
+        let outside = temp_dir("outside").join("secret.txt");
+        fs::write(&outside, b"nope").unwrap();
+        let res = save_file_to_desktop(outside.to_string_lossy().into_owned());
+        assert!(res.is_err());
+        let _ = fs::remove_file(&outside);
+        let _ = fs::remove_dir_all(outside.parent().unwrap());
     }
 }

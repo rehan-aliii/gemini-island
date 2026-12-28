@@ -140,11 +140,12 @@ function resolveEyeExpression(input: {
 }): EyeExpression {
   if (input.expressionOverride) return input.expressionOverride;
 
-  // Priority 1: Active Drag / Volume Boost / Mute / Poke / Reminder Peek
+  // Priority 1: Active Drag / Volume Boost / Mute / Poke / Charger / Reminder Peek
   if (input.dragActive) return input.dragProximity > 0.38 ? "eager" : "curious";
   if (input.volumeBoostActive) return "braced";
   if (input.volumeMutedActive) return "muted";
   if (input.happyActive) return "happy";
+  if (input.pluggedInPulse) return "perk";
   if (input.nudgeCue) return "sleepy";
   if (input.reminderPeek) return "curious";
 
@@ -153,8 +154,7 @@ function resolveEyeExpression(input: {
   if (input.focused) return "focused";
   if (input.audioActive) return "vibing";
 
-  // Priority 3: Charger / Low Battery
-  if (input.pluggedInPulse) return "perk";
+  // Priority 3: Low Battery
   if (input.lowBattery && input.sleepPhase === "awake") return "tired";
 
   // Priority 4: Idle Sleep
@@ -264,12 +264,12 @@ export function CompanionEyes({
 
   // Exponential smoothing (EMA) for audio vibing so eyes breathe softly, never jitter.
   useEffect(() => {
-    if (!audioActive) {
-      setSmoothPeak((prev) => (prev < 0.01 ? 0 : prev * 0.72));
+    if (paused || !audioActive) {
+      setSmoothPeak(0);
       return;
     }
     setSmoothPeak((prev) => prev * 0.78 + Math.min(1, audioPeak) * 0.22);
-  }, [audioActive, audioPeak]);
+  }, [paused, audioActive, audioPeak]);
 
   const expression = resolveEyeExpression({
     expressionOverride,
@@ -294,7 +294,7 @@ export function CompanionEyes({
   useEffect(() => {
     if (wakeKey === prevWakeKeyRef.current) return;
     prevWakeKeyRef.current = wakeKey;
-    if (wakeKey <= 0 || disableBlink) return;
+    if (paused || wakeKey <= 0 || disableBlink) return;
 
     let t1: number | undefined;
     let t2: number | undefined;
@@ -312,7 +312,7 @@ export function CompanionEyes({
       window.clearTimeout(t2);
       window.clearTimeout(t3);
     };
-  }, [wakeKey, disableBlink]);
+  }, [paused, wakeKey, disableBlink]);
 
   // Organic randomized blinking (paused during sleep, braced, muted, happy, paused, or disableBlink).
   const suppressAmbientBlink =
@@ -443,24 +443,46 @@ export function CompanionEyes({
     };
   }, [paused, variant, focused, thinking, dragActive, expression, expressionOverride]);
 
-  // Smooth happy arch or soft wink reactions.
+  // Smooth happy arch or soft wink reactions (independent timer refs so a
+  // subsequent "glance" never cancels an active happy/wink reset timer).
   const lastReactionIdRef = useRef(0);
+  const happyTimerRef = useRef<number | undefined>(undefined);
+  const winkTimerRef = useRef<number | undefined>(undefined);
+
   useEffect(() => {
+    return () => {
+      window.clearTimeout(happyTimerRef.current);
+      window.clearTimeout(winkTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (paused) {
+      window.clearTimeout(happyTimerRef.current);
+      window.clearTimeout(winkTimerRef.current);
+      setHappyActive(false);
+      setWinkActive(false);
+      return;
+    }
     if (!reaction || reaction.id === lastReactionIdRef.current) return;
     lastReactionIdRef.current = reaction.id;
 
     if (reaction.kind === "joy" || reaction.kind === "happy") {
       setHappyActive(true);
-      const t = window.setTimeout(() => setHappyActive(false), 1150);
-      return () => window.clearTimeout(t);
-    }
-    if (reaction.kind === "wink") {
+      window.clearTimeout(happyTimerRef.current);
+      happyTimerRef.current = window.setTimeout(() => {
+        happyTimerRef.current = undefined;
+        setHappyActive(false);
+      }, 1150);
+    } else if (reaction.kind === "wink") {
       setWinkActive(true);
-      const t = window.setTimeout(() => setWinkActive(false), 520);
-      return () => window.clearTimeout(t);
+      window.clearTimeout(winkTimerRef.current);
+      winkTimerRef.current = window.setTimeout(() => {
+        winkTimerRef.current = undefined;
+        setWinkActive(false);
+      }, 520);
     }
-    return undefined;
-  }, [reaction]);
+  }, [reaction, paused]);
 
   // Target gaze coordinates (-1..1).
   const isTrackingVariant =
@@ -672,23 +694,37 @@ export function CompanionEyes({
         ? { duration: 0.24, ease: EXPRESSION_EASE }
         : { duration: 0.38, ease: EXPRESSION_EASE };
 
-  // Subtle music groove animation (pauses immediately when audio stops).
-  const grooveAnimate =
-    expression === "vibing"
+  // Subtle music groove animation (pauses immediately when audio stops or hidden).
+  const grooveAnimate = paused
+    ? {
+        y: happyLift + vibeBob,
+        rotate: bodyLean,
+        scale: 1,
+        scaleY: 1,
+        opacity: 1,
+      }
+    : expression === "vibing"
       ? {
           y: [happyLift + vibeBob, happyLift + vibeBob - 1.9, happyLift + vibeBob],
           rotate: [-1.4, 1.4, -1.4],
+          scale: 1,
+          scaleY: 1,
+          opacity: 1,
         }
       : expression === "sleep"
         ? {
             y: [happyLift, happyLift + 0.8, happyLift],
             scaleY: [0.94, 1.07, 0.94],
             opacity: [0.78, 0.96, 0.78],
+            scale: 1,
+            rotate: 0,
           }
         : expression === "perk"
           ? {
               y: [happyLift - 2.6, happyLift],
               scale: [1.08, 1.02],
+              scaleY: 1,
+              opacity: 1,
               rotate: 0,
             }
           : {
@@ -699,8 +735,9 @@ export function CompanionEyes({
               opacity: 1,
             };
 
-  const grooveTransition =
-    expression === "vibing"
+  const grooveTransition = paused
+    ? { duration: 0.2, ease: EXPRESSION_EASE }
+    : expression === "vibing"
       ? {
           y: { duration: 1.55, repeat: Infinity, ease: "easeInOut" as const },
           rotate: { duration: 3.1, repeat: Infinity, ease: "easeInOut" as const },

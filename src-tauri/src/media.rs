@@ -5,7 +5,7 @@
 //! Thumbnails are fetched and base64-encoded ONLY when the active track changes.
 
 use serde::{Deserialize, Serialize};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, SyncSender};
 use std::sync::Mutex;
 use std::thread;
 use tauri::{AppHandle, State};
@@ -60,7 +60,7 @@ enum MediaCmd {
 
 pub struct MediaState {
     latest: Mutex<MediaTrack>,
-    cmd_tx: Mutex<Option<Sender<MediaCmd>>>,
+    cmd_tx: Mutex<Option<SyncSender<MediaCmd>>>,
 }
 
 impl Default for MediaState {
@@ -294,8 +294,8 @@ mod winrt {
                 let start = tl.StartTime().map(|t| t.Duration).unwrap_or(0);
                 let end = tl.EndTime().map(|t| t.Duration).unwrap_or(0);
                 let pos = tl.Position().map(|t| t.Duration).unwrap_or(0);
-                let dur_100ns = (end - start).max(0) as u64;
-                let pos_100ns = (pos - start).max(0) as u64;
+                let dur_100ns = end.saturating_sub(start).max(0) as u64;
+                let pos_100ns = pos.saturating_sub(start).max(0) as u64;
                 let dur_ms = dur_100ns / 10_000;
                 let pos_ms = pos_100ns / 10_000;
                 (dur_ms, if dur_ms > 0 { pos_ms.min(dur_ms) } else { pos_ms })
@@ -320,7 +320,7 @@ mod winrt {
         }
     }
 
-    fn subscribe_session(session: &Session, tx: &Sender<MediaCmd>) -> Option<SessionSubscription> {
+    fn subscribe_session(session: &Session, tx: &SyncSender<MediaCmd>) -> Option<SessionSubscription> {
         let aumid = session
             .SourceAppUserModelId()
             .map(|h| h.to_string())
@@ -332,32 +332,35 @@ mod winrt {
                 Session,
                 MediaPropertiesChangedEventArgs,
             >::new(move |_, _| {
-                let _ = tx_p.send(MediaCmd::Refresh);
+                let _ = tx_p.try_send(MediaCmd::Refresh);
                 Ok(())
             }))
             .ok()?;
 
         let tx_b = tx.clone();
-        let tok_playback = session
-            .PlaybackInfoChanged(&TypedEventHandler::<
-                Session,
-                PlaybackInfoChangedEventArgs,
-            >::new(move |_, _| {
-                let _ = tx_b.send(MediaCmd::Refresh);
-                Ok(())
-            }))
-            .ok()?;
+        let Ok(tok_playback) = session.PlaybackInfoChanged(&TypedEventHandler::<
+            Session,
+            PlaybackInfoChangedEventArgs,
+        >::new(move |_, _| {
+            let _ = tx_b.try_send(MediaCmd::Refresh);
+            Ok(())
+        })) else {
+            let _ = session.RemoveMediaPropertiesChanged(tok_props);
+            return None;
+        };
 
         let tx_t = tx.clone();
-        let tok_timeline = session
-            .TimelinePropertiesChanged(&TypedEventHandler::<
-                Session,
-                TimelinePropertiesChangedEventArgs,
-            >::new(move |_, _| {
-                let _ = tx_t.send(MediaCmd::Refresh);
-                Ok(())
-            }))
-            .ok()?;
+        let Ok(tok_timeline) = session.TimelinePropertiesChanged(&TypedEventHandler::<
+            Session,
+            TimelinePropertiesChangedEventArgs,
+        >::new(move |_, _| {
+            let _ = tx_t.try_send(MediaCmd::Refresh);
+            Ok(())
+        })) else {
+            let _ = session.RemoveMediaPropertiesChanged(tok_props);
+            let _ = session.RemovePlaybackInfoChanged(tok_playback);
+            return None;
+        };
 
         Some(SessionSubscription {
             session: session.clone(),
@@ -379,7 +382,7 @@ mod winrt {
     }
 
     pub fn spawn_smtc_worker(app: AppHandle) {
-        let (tx, rx) = mpsc::channel::<MediaCmd>();
+        let (tx, rx) = mpsc::sync_channel::<MediaCmd>(64);
         {
             let st = app.state::<MediaState>();
             let mut guard = st.cmd_tx.lock().unwrap();
@@ -400,7 +403,7 @@ mod winrt {
 
                 let tx_cur = tx.clone();
                 let _tok_cur = manager.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
-                    let _ = tx_cur.send(MediaCmd::Refresh);
+                    let _ = tx_cur.try_send(MediaCmd::Refresh);
                     Ok(())
                 }));
 
@@ -413,7 +416,7 @@ mod winrt {
                 let sync_session = |sub: &mut Option<SessionSubscription>,
                                     cache: &mut ThumbCache,
                                     app_handle: &AppHandle,
-                                    tx_ref: &Sender<MediaCmd>|
+                                    tx_ref: &SyncSender<MediaCmd>|
                  -> Option<Session> {
                     let best = choose_best_session(&manager);
                     let best_aumid = best
@@ -531,7 +534,7 @@ pub fn start_media_monitor(app: &AppHandle) {
 
 fn send_cmd(state: &State<'_, MediaState>, cmd: MediaCmd) {
     if let Some(ref tx) = *state.cmd_tx.lock().unwrap() {
-        let _ = tx.send(cmd);
+        let _ = tx.try_send(cmd);
     }
 }
 

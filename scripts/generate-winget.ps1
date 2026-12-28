@@ -15,7 +15,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     $Version = [string]$conf.version
 }
 $Version = $Version.Trim().TrimStart('v', 'V')
-if ($Version -notmatch '^\d+\.\d+\.\d+') {
+if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
     throw "Invalid semantic version: '$Version' (expected e.g. 2.0.0)"
 }
 
@@ -45,13 +45,13 @@ if ([string]::IsNullOrWhiteSpace($InstallerPath)) {
     if (Test-Path $candidate) {
         $InstallerPath = $candidate
     } else {
-        $fallback = Get-ChildItem -Path (Join-Path $RepoRoot "dist-release") -Filter "*-setup.exe" -File -ErrorAction SilentlyContinue |
+        $fallback = Get-ChildItem -Path (Join-Path $RepoRoot "dist-release") -Filter "*_${Version}_*-setup.exe" -File -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending |
             Select-Object -First 1
         if ($fallback) {
             $InstallerPath = $fallback.FullName
         } else {
-            throw "NSIS installer not found. Run .\scripts\build-release.ps1 first or pass -InstallerPath."
+            throw "NSIS installer for v$Version not found in dist-release/. Run .\scripts\build-release.ps1 first or pass -InstallerPath."
         }
     }
 }

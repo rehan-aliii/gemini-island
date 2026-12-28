@@ -233,10 +233,10 @@ export function OnboardingWizard({
       ? preferences.glassPreset
       : "clear";
   const glassSpec = GLASS_PRESETS[glassPresetKey];
-  const glassBlur = Math.max(6, Math.min(28, preferences.blurStrength ?? glassSpec.defaultBlur));
+  const glassBlur = Math.max(0, Math.min(32, preferences.blurStrength ?? glassSpec.defaultBlur));
   const glassOpacityAlpha = Math.max(
-    0.16,
-    Math.min(0.76, (preferences.glassOpacity ?? glassSpec.defaultOpacity) / 100),
+    0.1,
+    Math.min(0.9, (preferences.glassOpacity ?? glassSpec.defaultOpacity) / 100),
   );
 
   const unit: WeatherUnit = weatherConfig?.unit === "C" ? "C" : "F";
@@ -679,7 +679,7 @@ export function OnboardingWizard({
                 animate="center"
                 exit="exit"
                 transition={{ duration: 0.3, ease: SMOOTH_EASE }}
-                className="flex h-full flex-col items-center justify-center pb-0.5"
+                className="island-scroll flex h-full flex-col items-center justify-center overflow-y-auto pb-0.5 pr-0.5"
               >
                 <h2 className="text-[20px] font-semibold tracking-[-0.025em] text-white/96">
                   Pick your spot &amp; style
@@ -811,7 +811,7 @@ export function OnboardingWizard({
                 animate="center"
                 exit="exit"
                 transition={{ duration: 0.3, ease: SMOOTH_EASE }}
-                className="flex h-full flex-col items-center justify-center pb-0.5"
+                className="island-scroll flex h-full flex-col items-center justify-center overflow-y-auto pb-0.5 pr-0.5"
               >
                 <h2 className="text-[20px] font-semibold tracking-[-0.025em] text-white/96">
                   Everything your pill can do
@@ -855,7 +855,7 @@ export function OnboardingWizard({
                 animate="center"
                 exit="exit"
                 transition={{ duration: 0.3, ease: SMOOTH_EASE }}
-                className="flex h-full flex-col items-center justify-center pb-0.5"
+                className="island-scroll flex h-full flex-col items-center justify-center overflow-y-auto pb-0.5 pr-0.5"
               >
                 {/* Mini expressive orb that gives a happy ^ ^ blink on Launch */}
                 <motion.div

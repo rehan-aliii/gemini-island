@@ -281,10 +281,13 @@ export function StudySlide({
   const persistNow = useCallback((next: StudyData) => {
     dataRef.current = next;
     setData(next);
-    if (isTauriEnv()) {
+    if (isTauriEnv() && !demoMode) {
       void ipc.saveStudyData(next).catch(() => {});
     }
-  }, []);
+  }, [demoMode]);
+
+  const demoModeRef = useRef(demoMode);
+  demoModeRef.current = demoMode;
 
   const schedulePersist = useCallback((next: StudyData) => {
     dataRef.current = next;
@@ -292,7 +295,7 @@ export function StudySlide({
     window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = undefined;
-      if (isTauriEnv() && loadedRef.current) {
+      if (isTauriEnv() && loadedRef.current && !demoModeRef.current) {
         void ipc.saveStudyData(dataRef.current).catch(() => {});
       }
     }, 400);
@@ -305,7 +308,7 @@ export function StudySlide({
       if (saveTimerRef.current !== undefined) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = undefined;
-        if (isTauriEnv() && loadedRef.current) {
+        if (isTauriEnv() && loadedRef.current && !demoModeRef.current) {
           void ipc.saveStudyData(dataRef.current).catch(() => {});
         }
       }

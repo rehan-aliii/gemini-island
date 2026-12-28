@@ -563,7 +563,7 @@ export interface CalendarAgenda {
   authError: string | null;
   syncError: string | null;
   savedClientId: string | null;
-  savedClientSecret: string | null;
+  hasSavedClientSecret?: boolean;
   nextEventLabel: string;
   todayDate: string;
   weekStart: string;

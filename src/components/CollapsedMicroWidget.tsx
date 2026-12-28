@@ -111,8 +111,13 @@ function WeatherGlyph({ iconKey, isDay }: { iconKey: string; isDay: boolean }) {
   const cls = "h-3.5 w-3.5 shrink-0 text-white/86 stroke-[1.9]";
   switch (iconKey) {
     case "clear":
+    case "clear_day":
       return isDay ? <Sun className={cls} /> : <Moon className={cls} />;
+    case "clear_night":
+      return <Moon className={cls} />;
     case "partly-cloudy":
+    case "partly_cloudy_day":
+    case "partly_cloudy_night":
       return isDay ? <CloudSun className={cls} /> : <Moon className={cls} />;
     case "cloudy":
       return <Cloud className={cls} />;
@@ -124,6 +129,7 @@ function WeatherGlyph({ iconKey, isDay }: { iconKey: string; isDay: boolean }) {
     case "snow":
       return <CloudSnow className={cls} />;
     case "thunder":
+    case "thunderstorm":
       return <CloudLightning className={cls} />;
     default:
       return isDay ? <CloudSun className={cls} /> : <Cloud className={cls} />;

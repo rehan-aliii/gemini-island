@@ -184,11 +184,8 @@ fn save_to_disk(prefs: &TaskReminderPrefs) {
     let Some(path) = prefs_path() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     if let Ok(json) = serde_json::to_string_pretty(prefs) {
-        let _ = fs::write(path, json);
+        let _ = crate::window::write_atomic(&path, json.as_bytes());
     }
 }
 
