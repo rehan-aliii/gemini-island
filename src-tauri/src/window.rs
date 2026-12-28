@@ -144,9 +144,42 @@ pub fn normalize_collapsed_widget(raw: &str) -> String {
 }
 
 static FULLSCREEN_AUTO_HIDE_ENABLED: AtomicBool = AtomicBool::new(true);
+static AUTO_CHECK_UPDATES_ENABLED: AtomicBool = AtomicBool::new(true);
 
 pub fn sync_fullscreen_auto_hide_atomic(enabled: bool) {
     FULLSCREEN_AUTO_HIDE_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+pub fn get_auto_check_updates() -> bool {
+    AUTO_CHECK_UPDATES_ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn sync_auto_check_updates_atomic(enabled: bool) {
+    AUTO_CHECK_UPDATES_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+pub fn get_skipped_update_version() -> Option<String> {
+    if crate::is_demo_mode() || crate::is_test_update_banner() {
+        return None;
+    }
+    let path = config_path()?;
+    let raw = fs::read_to_string(path).ok()?;
+    let val = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+    val.get("skippedUpdateVersion")
+        .or_else(|| val.get("skipped_update_version"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+pub fn set_skipped_update_version(app: &AppHandle, version: Option<String>) {
+    if crate::is_demo_mode() || crate::is_test_update_banner() {
+        return;
+    }
+    let state = app.state::<WindowController>();
+    let mut cfg = state.config.lock().unwrap();
+    cfg.skipped_update_version = version.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    save_config(&cfg);
 }
 
 pub fn normalize_glass_preset(raw: &str) -> String {
@@ -390,6 +423,8 @@ pub struct AppPreferences {
     pub collapsed_widget: String,
     #[serde(alias = "fullscreen_auto_hide", default = "default_true")]
     pub fullscreen_auto_hide: bool,
+    #[serde(alias = "auto_check_updates", default = "default_true")]
+    pub auto_check_updates: bool,
     #[serde(default)]
     pub hotkeys: crate::hotkeys::HotkeysConfig,
 }
@@ -441,6 +476,10 @@ pub struct AppConfig {
     pub collapsed_widget: String,
     #[serde(alias = "fullscreen_auto_hide", default = "default_true")]
     pub fullscreen_auto_hide: bool,
+    #[serde(alias = "auto_check_updates", default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(alias = "skipped_update_version", default)]
+    pub skipped_update_version: Option<String>,
     #[serde(default)]
     pub hotkeys: crate::hotkeys::HotkeysConfig,
 }
@@ -470,6 +509,8 @@ impl Default for AppConfig {
             idle_sleep_enabled: true,
             collapsed_widget: default_collapsed_widget(),
             fullscreen_auto_hide: true,
+            auto_check_updates: true,
+            skipped_update_version: None,
             hotkeys: crate::hotkeys::HotkeysConfig::default(),
         }
     }
@@ -503,6 +544,7 @@ impl AppConfig {
             idle_sleep_enabled: self.idle_sleep_enabled,
             collapsed_widget: self.collapsed_widget.clone(),
             fullscreen_auto_hide: self.fullscreen_auto_hide,
+            auto_check_updates: self.auto_check_updates,
             hotkeys: self.hotkeys.clone(),
         }
     }
@@ -528,6 +570,7 @@ impl Default for WindowController {
         let cfg = load_config();
         sync_workspace_tool_atomic(&cfg.workspace_tool);
         sync_fullscreen_auto_hide_atomic(cfg.fullscreen_auto_hide);
+        sync_auto_check_updates_atomic(cfg.auto_check_updates);
         let start_onboarding = crate::is_onboarding_flag()
             || (!crate::is_demo_mode() && !cfg.onboarding_completed);
         Self {
@@ -641,6 +684,13 @@ fn load_config() -> AppConfig {
                 idle_sleep_enabled: cfg.idle_sleep_enabled,
                 collapsed_widget: normalize_collapsed_widget(&cfg.collapsed_widget),
                 fullscreen_auto_hide: cfg.fullscreen_auto_hide,
+                auto_check_updates: cfg.auto_check_updates,
+                skipped_update_version: cfg
+                    .skipped_update_version
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
                 hotkeys: cfg.hotkeys.normalized(),
             })
         });
@@ -656,7 +706,7 @@ fn load_config() -> AppConfig {
 }
 
 fn save_config(cfg: &AppConfig) {
-    if crate::is_demo_mode() {
+    if crate::is_demo_mode() || crate::is_test_update_banner() {
         return;
     }
     let Some(path) = config_path() else {
@@ -2749,6 +2799,7 @@ pub fn set_preferences(
     idle_sleep_enabled: Option<bool>,
     collapsed_widget: Option<String>,
     fullscreen_auto_hide: Option<bool>,
+    auto_check_updates: Option<bool>,
     hotkeys: Option<crate::hotkeys::HotkeysConfig>,
     state: State<'_, WindowController>,
 ) -> AppPreferences {
@@ -2809,6 +2860,10 @@ pub fn set_preferences(
             cfg.fullscreen_auto_hide = auto_hide;
             sync_fullscreen_auto_hide_atomic(auto_hide);
             hotkeys_dirty = true;
+        }
+        if let Some(auto_upd) = auto_check_updates {
+            cfg.auto_check_updates = auto_upd;
+            sync_auto_check_updates_atomic(auto_upd);
         }
         if let Some(hk) = hotkeys {
             cfg.hotkeys = hk.normalized();

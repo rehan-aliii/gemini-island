@@ -20,6 +20,7 @@ import {
   ChevronRight,
   CloudSun,
   Crop,
+  Download,
   Droplets,
   Home,
   Inbox,
@@ -112,6 +113,8 @@ import {
   type TrayConvertBanner,
   type TrayFileItem,
   type TrayProgressPayload,
+  type UpdaterProgressPayload,
+  type UpdaterStatus,
   type WeatherConfig,
   type WeatherData,
   type WeatherLocation,
@@ -349,9 +352,11 @@ export function Island() {
     customToolTarget: "",
     ...DEFAULT_VISUAL_PREFS,
     fullscreenAutoHide: true,
+    autoCheckUpdates: true,
     hotkeys: DEFAULT_HOTKEYS_CONFIG,
   });
   const [hotkeysStatus, setHotkeysStatus] = useState<HotkeysStatus | null>(null);
+  const [updaterStatus, setUpdaterStatus] = useState<UpdaterStatus | null>(null);
   const [fullscreenHidden, setFullscreenHidden] = useState(false);
   const fullscreenHiddenRef = useRef(false);
   fullscreenHiddenRef.current = fullscreenHidden;
@@ -744,11 +749,31 @@ export function Island() {
     expanded && !editingPosition && activeSlide === "calendar";
   const isReminderPeek =
     !expanded && !focus.lockedIn && (reminders.isPeeking || peekHappyHold);
-  const showActiveCapsule = pillActiveVisible || focus.lockedIn || isReminderPeek;
+  const isUpdaterBusy =
+    updaterStatus?.state === "downloading" ||
+    updaterStatus?.state === "verifying" ||
+    updaterStatus?.state === "installing";
+  const isUpdatePeek =
+    !expanded &&
+    !onboardingActive &&
+    !fullscreenHidden &&
+    !focus.lockedIn &&
+    !isReminderPeek &&
+    Boolean(
+      updaterStatus?.availableVersion &&
+        (updaterStatus.peekVisible || isUpdaterBusy) &&
+        (updaterStatus.state === "available" || isUpdaterBusy) &&
+        (updaterStatus.isTestBanner ||
+          isUpdaterBusy ||
+          !(displayedActivity.mode === "media" && displayedActivity.isPlaying)),
+    );
+  const showActiveCapsule =
+    pillActiveVisible || focus.lockedIn || isReminderPeek || isUpdatePeek;
   const isMediaInlinePill =
     !expanded &&
     !focus.lockedIn &&
     !isReminderPeek &&
+    !isUpdatePeek &&
     showActiveCapsule &&
     displayedActivity.mode !== "gemini";
 
@@ -789,7 +814,7 @@ export function Island() {
     ? isCalendarExpanded
       ? "expanded_calendar"
       : "expanded"
-    : isReminderPeek
+    : isReminderPeek || isUpdatePeek
       ? "reminder_pill"
       : isMediaInlinePill
         ? "media_pill"
@@ -912,7 +937,15 @@ export function Island() {
       (phoneStatus === "ready" || phoneStatus === "connected"));
   useEffect(() => {
     if (!isTauriEnv()) return;
-    if (onboardingActive || expanded || pillHovered || volPopoverOpen || trayBusy || isReminderPeek) {
+    if (
+      onboardingActive ||
+      expanded ||
+      pillHovered ||
+      volPopoverOpen ||
+      trayBusy ||
+      isReminderPeek ||
+      isUpdatePeek
+    ) {
       window.clearTimeout(lowMemTimerRef.current);
       lowMemTimerRef.current = undefined;
       window.clearTimeout(backdropClearTimerRef.current);
@@ -933,7 +966,7 @@ export function Island() {
       window.clearTimeout(backdropClearTimerRef.current);
       window.clearTimeout(lowMemTimerRef.current);
     };
-  }, [onboardingActive, expanded, pillHovered, volPopoverOpen, trayBusy, isReminderPeek]);
+  }, [onboardingActive, expanded, pillHovered, volPopoverOpen, trayBusy, isReminderPeek, isUpdatePeek]);
 
   // On-demand coding/agent status: ONLY fetch when pill is expanded and tab is visible.
   // Strict low-RAM rule: zero polling when collapsed or when set to "hidden".
@@ -1163,10 +1196,15 @@ export function Island() {
                 typeof p.fullscreenAutoHide === "boolean"
                   ? p.fullscreenAutoHide
                   : true,
+              autoCheckUpdates:
+                typeof p.autoCheckUpdates === "boolean"
+                  ? p.autoCheckUpdates
+                  : true,
               hotkeys: p.hotkeys ?? DEFAULT_HOTKEYS_CONFIG,
             });
           }),
           ipc.getHotkeysStatus().then(setHotkeysStatus),
+          ipc.getUpdaterStatus().then(setUpdaterStatus).catch(() => {}),
           ipc.getPowerStatus().then(setPowerStatus),
           ipc.getTheme().then((t) => {
             const next: IslandTheme = t === "obsidian" ? "obsidian" : "glass";
@@ -1594,7 +1632,7 @@ export function Island() {
     if (isTauriEnv()) {
       void ipc.setDragActive(false);
       void ipc.setPillMode(
-        isReminderPeek
+        isReminderPeek || isUpdatePeek
           ? "reminder_pill"
           : isMediaInlinePill
             ? "media_pill"
@@ -1609,6 +1647,7 @@ export function Island() {
     }
   }, [
     isReminderPeek,
+    isUpdatePeek,
     isMediaInlinePill,
     pillActiveVisible,
     focus.lockedIn,
@@ -2131,6 +2170,31 @@ export function Island() {
       unlisteners.push(
         await listen<HotkeysStatus>("hotkeys-status-changed", (event) => {
           setHotkeysStatus(event.payload);
+        }),
+      );
+      unlisteners.push(
+        await listen<UpdaterStatus>("updater-status", (event) => {
+          setUpdaterStatus(event.payload);
+        }),
+      );
+      unlisteners.push(
+        await listen<UpdaterProgressPayload>("updater-progress", (event) => {
+          const prog = event.payload;
+          setUpdaterStatus((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  state:
+                    prog.phase === "launching"
+                      ? "installing"
+                      : prog.phase === "verifying"
+                        ? "verifying"
+                        : "downloading",
+                  progressPercent: prog.percent,
+                  statusMessage: prog.message,
+                }
+              : prev,
+          );
         }),
       );
       unlisteners.push(
@@ -2682,6 +2746,7 @@ export function Island() {
       idleSleepEnabled: patch.idleSleepEnabled ?? preferences.idleSleepEnabled,
       collapsedWidget: patch.collapsedWidget ?? preferences.collapsedWidget,
       fullscreenAutoHide: patch.fullscreenAutoHide ?? preferences.fullscreenAutoHide,
+      autoCheckUpdates: patch.autoCheckUpdates ?? preferences.autoCheckUpdates,
       hotkeys: patch.hotkeys ?? preferences.hotkeys,
     };
     setPreferences(merged);
@@ -2718,6 +2783,7 @@ export function Island() {
         idleSleepEnabled: merged.idleSleepEnabled,
         collapsedWidget: merged.collapsedWidget,
         fullscreenAutoHide: merged.fullscreenAutoHide,
+        autoCheckUpdates: merged.autoCheckUpdates,
         hotkeys: merged.hotkeys,
       };
 
@@ -2863,11 +2929,50 @@ export function Island() {
     (volDragging || volumeReactActive || volPopoverOpen) &&
     (audio.muted || audio.volumePercent === 0);
 
+  const handleCheckForUpdates = useCallback(() => {
+    if (!isTauriEnv() || demoMode) return;
+    void ipc
+      .checkForUpdates(true)
+      .then(setUpdaterStatus)
+      .catch(() => {});
+  }, [demoMode]);
+
+  const handleInstallUpdate = useCallback(() => {
+    if (!isTauriEnv() || demoMode) return;
+    triggerBounce();
+    void ipc.installAvailableUpdate().catch(() => {});
+  }, [demoMode, triggerBounce]);
+
+  const handleDismissUpdatePeek = useCallback(() => {
+    if (!isTauriEnv() || demoMode) {
+      setUpdaterStatus((prev) => (prev ? { ...prev, peekVisible: false } : prev));
+      return;
+    }
+    void ipc
+      .dismissUpdatePeek()
+      .then(setUpdaterStatus)
+      .catch(() => {});
+  }, [demoMode]);
+
+  const handleSkipUpdate = useCallback(
+    (version: string) => {
+      if (!isTauriEnv() || demoMode) {
+        setUpdaterStatus((prev) => (prev ? { ...prev, peekVisible: false } : prev));
+        return;
+      }
+      void ipc
+        .skipUpdateVersion(version)
+        .then(setUpdaterStatus)
+        .catch(() => {});
+    },
+    [demoMode],
+  );
+
   const targetWidth = expanded
     ? isCalendarExpanded
       ? ISLAND_GEOMETRY.calendarPanelWidth
       : ISLAND_GEOMETRY.panelWidth
-    : isReminderPeek
+    : isReminderPeek || isUpdatePeek
       ? ISLAND_GEOMETRY.reminderPillWidth
       : isMediaInlinePill
         ? ISLAND_GEOMETRY.mediaPillWidth
@@ -3442,20 +3547,21 @@ export function Island() {
                     <CompanionEyes
                       variant={showActiveCapsule ? "active" : "idle"}
                       hovered={pillHovered}
-                      lookX={isReminderPeek ? 0.78 : look.x}
-                      lookY={isReminderPeek ? -0.08 : look.y}
+                      lookX={isReminderPeek || isUpdatePeek ? 0.78 : look.x}
+                      lookY={isReminderPeek || isUpdatePeek ? -0.08 : look.y}
                       audioPeak={audioPeak}
                       audioActive={
                         !focus.lockedIn &&
                         !isReminderPeek &&
+                        !isUpdatePeek &&
                         (displayedActivity.mode === "media" || liveAudioActive)
                       }
                       volumeBoostActive={volumeBoostActive}
                       volumeMutedActive={volumeMutedActive}
                       focused={focus.lockedIn && !focus.paused}
-                      thinking={antigravityRunning && !isReminderPeek}
+                      thinking={antigravityRunning && !isReminderPeek && !isUpdatePeek}
                       nudgeCue={focus.activeNudge !== null}
-                      reminderPeek={isReminderPeek}
+                      reminderPeek={isReminderPeek || isUpdatePeek}
                       pluggedInPulse={pluggedInPulse}
                       lowBattery={isLowBattery}
                       sleepPhase={sleepPhase}
@@ -3502,7 +3608,61 @@ export function Island() {
                         className="absolute inset-y-0 left-0 right-0 flex min-w-0 items-center justify-between gap-2.5 pl-[56px] pr-3.5"
                       >
                         <AnimatePresence mode="wait" initial={false}>
-                        {isReminderPeek ? (
+                        {isUpdatePeek && updaterStatus?.availableVersion ? (
+                          <motion.div
+                            key="pill-update-peek"
+                            initial={{ opacity: 0, y: 3 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -3 }}
+                            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                            className="flex min-w-0 flex-1 items-center justify-between gap-2"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-400/22 text-emerald-200">
+                                <Download className="h-3 w-3" />
+                              </span>
+                              <span className="truncate text-[11.5px] font-semibold tracking-[-0.015em] text-white/95 drop-shadow-[0_1px_2px_rgba(0,0,0,0.3)]">
+                                {isUpdaterBusy
+                                  ? updaterStatus.state === "downloading"
+                                    ? `Updating · ${updaterStatus.progressPercent}%`
+                                    : updaterStatus.state === "verifying"
+                                      ? "Verifying..."
+                                      : "Installing..."
+                                  : `Update v${updaterStatus.availableVersion} ready`}
+                              </span>
+                            </div>
+
+                            {!isUpdaterBusy && (
+                              <div className="flex shrink-0 items-center gap-1">
+                                <motion.button
+                                  type="button"
+                                  whileTap={{ scale: 0.92 }}
+                                  transition={SPRING_HOVER}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleInstallUpdate();
+                                  }}
+                                  className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full bg-white px-2.5 text-[10.5px] font-semibold text-[#0c0d10] shadow-sm transition-colors hover:bg-white/92"
+                                >
+                                  Update
+                                </motion.button>
+                                <motion.button
+                                  type="button"
+                                  whileTap={{ scale: 0.92 }}
+                                  transition={SPRING_HOVER}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleDismissUpdatePeek();
+                                  }}
+                                  className="inline-flex h-6 cursor-pointer items-center rounded-full border border-white/[0.14] bg-white/[0.08] px-2 text-[10.5px] font-medium text-white/84 transition-colors hover:bg-white/[0.16] hover:text-white"
+                                >
+                                  Later
+                                </motion.button>
+                              </div>
+                            )}
+                          </motion.div>
+                        ) : isReminderPeek ? (
                           <motion.div
                             key="pill-reminder-peek"
                             initial={{ opacity: 0, y: 3 }}
@@ -3995,9 +4155,13 @@ export function Island() {
                             weatherConfig={weatherConfig}
                             powerStatus={powerStatus}
                             hotkeysStatus={hotkeysStatus}
+                            updaterStatus={updaterStatus}
                             demoMode={demoMode}
                             onChangeOffsets={handleOffsetChange}
                             onChangePreferences={handlePreferencesChange}
+                            onCheckForUpdates={handleCheckForUpdates}
+                            onInstallUpdate={handleInstallUpdate}
+                            onSkipUpdate={handleSkipUpdate}
                             onToggleWeatherUnit={(u) => void handleToggleWeatherUnit(u)}
                             onOpenCalendar={() => goToSlide("calendar")}
                             onReconnectGoogleForGmail={handleReconnectGoogleForGmail}

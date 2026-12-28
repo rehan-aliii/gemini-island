@@ -399,7 +399,51 @@ export interface AppPreferences {
   idleSleepEnabled: boolean;
   collapsedWidget: CollapsedWidgetMode;
   fullscreenAutoHide: boolean;
+  autoCheckUpdates: boolean;
   hotkeys: HotkeysConfig;
+}
+
+export type UpdaterRunState =
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "available"
+  | "downloading"
+  | "verifying"
+  | "installing"
+  | "error";
+
+export interface UpdaterStatus {
+  currentVersion: string;
+  state: UpdaterRunState;
+  availableVersion: string | null;
+  releaseUrl: string | null;
+  releaseNotes: string | null;
+  installMode: "installed" | "portable";
+  assetName: string | null;
+  assetSizeBytes: number | null;
+  checksumAvailable: boolean;
+  progressPercent: number;
+  statusMessage: string | null;
+  errorMessage: string | null;
+  lastCheckedAt: number | null;
+  peekVisible: boolean;
+  isTestBanner: boolean;
+  repoSlug: string;
+}
+
+export interface UpdaterProgressPayload {
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  phase: "downloading" | "verifying" | "launching";
+  message: string;
+}
+
+export interface UpdaterActionResult {
+  ok: boolean;
+  simulated: boolean;
+  message: string;
 }
 
 export const DEFAULT_VISUAL_PREFS = {

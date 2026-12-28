@@ -1,0 +1,28 @@
+# Created using scripts/generate-winget.ps1
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+
+PackageIdentifier: rehan-aliii.GeminiIsland
+PackageVersion: 2.0.0
+PackageLocale: en-US
+Publisher: rehan-aliii
+PublisherUrl: https://github.com/rehan-aliii/gemini-island
+PublisherSupportUrl: https://github.com/rehan-aliii/gemini-island/issues
+Author: rehan-aliii
+PackageName: Gemini Island
+PackageUrl: https://github.com/rehan-aliii/gemini-island
+License: MIT
+LicenseUrl: https://github.com/rehan-aliii/gemini-island/blob/main/LICENSE
+Copyright: Copyright (c) 2026 rehan-aliii
+ShortDescription: Ultra-lightweight Dynamic Island-style desktop pill for Windows 11
+Description: Gemini Island is a lightweight Dynamic Island-style desktop pill built for Windows 11 with live media controls, frosted glass presets, Lock-In focus timer, weather, file tray, native screen snip, instant phone transfer, and an in-app one-click GitHub updater.
+Moniker: gemini-island
+Tags:
+  - dynamic-island
+  - windows-11
+  - productivity
+  - overlay
+  - desktop-widget
+  - tauri
+ReleaseNotesUrl: https://github.com/rehan-aliii/gemini-island/releases/tag/v2.0.0
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

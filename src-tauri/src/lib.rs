@@ -14,6 +14,7 @@ mod reminders;
 mod sand;
 mod snip;
 mod study;
+mod updater;
 mod weather;
 mod window;
 
@@ -28,6 +29,7 @@ use tauri::{
 static DEMO_MODE: AtomicBool = AtomicBool::new(false);
 static DEMO_ALLOW_CAPTURE: AtomicBool = AtomicBool::new(false);
 static ONBOARDING_FLAG: AtomicBool = AtomicBool::new(false);
+static TEST_UPDATE_BANNER: AtomicBool = AtomicBool::new(false);
 static DEMO_VIEW: OnceLock<Option<String>> = OnceLock::new();
 static DEMO_POSITION: OnceLock<Option<String>> = OnceLock::new();
 
@@ -37,6 +39,10 @@ pub fn is_demo_mode() -> bool {
 
 pub fn is_onboarding_flag() -> bool {
     ONBOARDING_FLAG.load(Ordering::Relaxed)
+}
+
+pub fn is_test_update_banner() -> bool {
+    TEST_UPDATE_BANNER.load(Ordering::Relaxed)
 }
 
 pub fn demo_allow_capture() -> bool {
@@ -80,6 +86,8 @@ pub fn run() {
     DEMO_MODE.store(demo, Ordering::Relaxed);
     let onboarding_flag = args.iter().any(|arg| arg == "--onboarding");
     ONBOARDING_FLAG.store(onboarding_flag, Ordering::Relaxed);
+    let test_update_banner = args.iter().any(|arg| arg == "--test-update-banner");
+    TEST_UPDATE_BANNER.store(test_update_banner, Ordering::Relaxed);
     if demo {
         let allow_cap = args.iter().any(|arg| arg == "--demo-allow-capture");
         DEMO_ALLOW_CAPTURE.store(allow_cap, Ordering::Relaxed);
@@ -110,6 +118,7 @@ pub fn run() {
         .manage(phone_transfer::PhoneTransferState::default())
         .manage(reminders::RemindersState::default())
         .manage(hotkeys::HotkeyManagerState::default())
+        .manage(updater::UpdaterState::default())
         .setup(|app| {
             window::init_window(app.handle());
             if !is_demo_mode() {
@@ -118,6 +127,7 @@ pub fn run() {
                 audio::start_audio_monitor(app.handle());
                 process::start_process_monitor(app.handle());
                 calendar::kick_initial_sync(app.handle());
+                updater::start_update_checker(app.handle());
             }
 
             let toggle_item =
@@ -296,6 +306,12 @@ pub fn run() {
             // Toggleable native Win32 Global Hotkeys
             hotkeys::get_hotkeys_status,
             hotkeys::set_hotkeys_capturing,
+            // In-App One-Click GitHub Updater
+            updater::get_updater_status,
+            updater::check_for_updates,
+            updater::install_available_update,
+            updater::skip_update_version,
+            updater::dismiss_update_peek,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Gemini Island");

@@ -4,6 +4,7 @@ import {
   Calendar,
   Check,
   CloudSun,
+  Download,
   ExternalLink,
   Keyboard,
   Minus,
@@ -11,6 +12,7 @@ import {
   Palette,
   Plug,
   Plus,
+  RefreshCw,
   RotateCcw,
   Settings,
   SlidersHorizontal,
@@ -42,6 +44,7 @@ import {
   type PositionPreset,
   type PowerStatus,
   type PreferredBrowser,
+  type UpdaterStatus,
   type WeatherConfig,
   type WeatherData,
   type WeatherUnit,
@@ -61,6 +64,7 @@ interface PositionEditorProps {
   weatherConfig: WeatherConfig | null;
   powerStatus: PowerStatus;
   hotkeysStatus: HotkeysStatus | null;
+  updaterStatus: UpdaterStatus | null;
   demoMode?: boolean;
   onChangeOffsets: (
     marginLeft: number,
@@ -69,6 +73,9 @@ interface PositionEditorProps {
     marginTop?: number,
   ) => void;
   onChangePreferences: (next: Partial<AppPreferences>) => void;
+  onCheckForUpdates?: () => void;
+  onInstallUpdate?: () => void;
+  onSkipUpdate?: (version: string) => void;
   onToggleWeatherUnit?: (unit: WeatherUnit) => void;
   onOpenCalendar?: () => void;
   onReconnectGoogleForGmail?: () => void;
@@ -275,9 +282,13 @@ export function PositionEditor({
   weatherConfig,
   powerStatus,
   hotkeysStatus,
+  updaterStatus,
   demoMode = false,
   onChangeOffsets,
   onChangePreferences,
+  onCheckForUpdates,
+  onInstallUpdate,
+  onSkipUpdate,
   onToggleWeatherUnit,
   onOpenCalendar,
   onReconnectGoogleForGmail,
@@ -815,6 +826,134 @@ export function PositionEditor({
                     );
                   })}
                 </div>
+              </div>
+
+              {/* Full-width App Updates Card */}
+              <div className="col-span-2 mb-1 flex flex-col gap-1.5 rounded-2xl bg-black/22 px-3 py-2 ring-1 ring-white/10">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <Download className="h-3.5 w-3.5 shrink-0 text-white/70" />
+                    <div className="flex min-w-0 flex-col">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10.5px] font-semibold text-white/90">
+                          App Updates
+                        </span>
+                        <span className="tabular-nums rounded-full bg-white/[0.08] px-1.5 py-[1px] font-mono text-[8.5px] font-medium text-white/68">
+                          v{updaterStatus?.currentVersion ?? "1.3.0"}
+                        </span>
+                        {updaterStatus?.installMode && (
+                          <span className="rounded-full bg-white/[0.06] px-1.5 py-[1px] text-[8px] font-medium capitalize text-white/46">
+                            {updaterStatus.installMode}
+                          </span>
+                        )}
+                        {(updaterStatus?.state === "available" ||
+                          updaterStatus?.state === "downloading" ||
+                          updaterStatus?.state === "verifying" ||
+                          updaterStatus?.state === "installing") && (
+                          <span className="rounded-full bg-emerald-400/20 px-1.5 py-[1px] text-[8px] font-semibold text-emerald-200 ring-1 ring-emerald-300/35">
+                            Update Ready
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[8.5px] text-white/44">
+                        Check for updates automatically
+                      </span>
+                    </div>
+                  </div>
+                  <MiniToggle
+                    checked={preferences.autoCheckUpdates}
+                    label="Check for updates automatically"
+                    onChange={(next) =>
+                      onChangePreferences({ autoCheckUpdates: next })
+                    }
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2 rounded-xl bg-white/[0.045] px-2.5 py-1.5 ring-1 ring-white/[0.06]">
+                  <span
+                    className={`truncate text-[9.5px] font-medium ${
+                      updaterStatus?.state === "available"
+                        ? "text-emerald-200"
+                        : updaterStatus?.state === "error"
+                          ? "text-amber-200/90"
+                          : "text-white/74"
+                    }`}
+                  >
+                    {updaterStatus?.state === "checking"
+                      ? "Checking..."
+                      : updaterStatus?.state === "downloading"
+                        ? `Downloading v${updaterStatus.availableVersion ?? ""} · ${updaterStatus.progressPercent}%`
+                        : updaterStatus?.state === "verifying"
+                          ? updaterStatus.statusMessage ?? "Verifying checksum..."
+                          : updaterStatus?.state === "installing"
+                            ? updaterStatus.statusMessage ?? "Applying update..."
+                            : updaterStatus?.state === "available"
+                              ? updaterStatus.statusMessage ??
+                                `Update available: v${updaterStatus.availableVersion ?? ""}`
+                              : updaterStatus?.state === "error"
+                                ? updaterStatus.errorMessage ?? "Unable to check right now"
+                                : updaterStatus?.statusMessage ??
+                                  `Up to date (v${updaterStatus?.currentVersion ?? "1.3.0"})`}
+                  </span>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {updaterStatus?.state === "available" &&
+                      updaterStatus.availableVersion && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onInstallUpdate?.()}
+                            className="cursor-pointer rounded-md bg-white px-2.5 py-0.5 text-[9.5px] font-semibold text-[#0c0d12] transition-opacity hover:opacity-90"
+                          >
+                            Update
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSkipUpdate?.(updaterStatus.availableVersion!)
+                            }
+                            className="cursor-pointer rounded-md bg-white/[0.08] px-2 py-0.5 text-[9px] font-medium text-white/72 transition-colors hover:bg-white/[0.15] hover:text-white"
+                          >
+                            Skip
+                          </button>
+                        </>
+                      )}
+                    {updaterStatus?.state !== "available" && (
+                      <button
+                        type="button"
+                        disabled={
+                          !onCheckForUpdates ||
+                          updaterStatus?.state === "checking" ||
+                          updaterStatus?.state === "downloading" ||
+                          updaterStatus?.state === "verifying" ||
+                          updaterStatus?.state === "installing"
+                        }
+                        onClick={() => onCheckForUpdates?.()}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-white/[0.10] px-2 py-0.5 text-[9.5px] font-medium text-white/88 ring-1 ring-white/[0.12] transition-colors hover:bg-white/[0.18] disabled:cursor-default disabled:opacity-55"
+                      >
+                        <RefreshCw
+                          className={`h-2.5 w-2.5 ${
+                            updaterStatus?.state === "checking" ? "animate-spin" : ""
+                          }`}
+                        />
+                        Check Now
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {(updaterStatus?.state === "downloading" ||
+                  updaterStatus?.state === "verifying" ||
+                  updaterStatus?.state === "installing") && (
+                  <div className="h-1 w-full overflow-hidden rounded-full bg-white/10">
+                    <div
+                      className="h-full rounded-full bg-emerald-300/90 transition-all duration-150"
+                      style={{
+                        width: `${Math.max(4, Math.min(100, updaterStatus.progressPercent))}%`,
+                      }}
+                    />
+                  </div>
+                )}
               </div>
             </motion.div>
           )}

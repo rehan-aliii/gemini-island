@@ -30,6 +30,8 @@ import type {
   TaskReminderPrefs,
   TrayFileItem,
   TrayStageResult,
+  UpdaterActionResult,
+  UpdaterStatus,
   WeatherConfig,
   WeatherData,
   WeatherLocation,
@@ -114,6 +116,7 @@ export const setPreferences = (patch: {
   idleSleepEnabled?: boolean;
   collapsedWidget?: CollapsedWidgetMode;
   fullscreenAutoHide?: boolean;
+  autoCheckUpdates?: boolean;
   hotkeys?: HotkeysConfig;
 }): Promise<AppPreferences> =>
   invoke("set_preferences", {
@@ -133,6 +136,7 @@ export const setPreferences = (patch: {
     idleSleepEnabled: patch.idleSleepEnabled ?? null,
     collapsedWidget: patch.collapsedWidget ?? null,
     fullscreenAutoHide: patch.fullscreenAutoHide ?? null,
+    autoCheckUpdates: patch.autoCheckUpdates ?? null,
     hotkeys: patch.hotkeys ?? null,
   });
 
@@ -451,3 +455,19 @@ export const convertTrayFiles = (
 
 export const saveFileToDesktop = (path: string): Promise<string> =>
   invoke("save_file_to_desktop", { path });
+
+// In-App One-Click GitHub Updater
+export const getUpdaterStatus = (): Promise<UpdaterStatus> =>
+  invoke("get_updater_status");
+
+export const checkForUpdates = (manual = true): Promise<UpdaterStatus> =>
+  invoke("check_for_updates", { manual });
+
+export const installAvailableUpdate = (): Promise<UpdaterActionResult> =>
+  invoke("install_available_update");
+
+export const skipUpdateVersion = (version: string): Promise<UpdaterStatus> =>
+  invoke("skip_update_version", { version });
+
+export const dismissUpdatePeek = (): Promise<UpdaterStatus> =>
+  invoke("dismiss_update_peek");
