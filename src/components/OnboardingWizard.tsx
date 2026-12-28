@@ -161,7 +161,7 @@ const FEATURE_CARDS = [
   {
     icon: Smartphone,
     title: "Instant Phone Transfer",
-    body: "Beam any file, screenshot, or link straight to your phone via local Wi-Fi QR—no apps, accounts, or cloud uploads.",
+    body: "Two-way Wi-Fi transfer—beam files, screenshots, or links between your laptop and phone via QR with no apps or cloud.",
   },
   {
     icon: Bell,

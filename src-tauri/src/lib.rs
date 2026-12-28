@@ -288,6 +288,7 @@ pub fn run() {
             phone_transfer::start_phone_transfer_files,
             phone_transfer::start_phone_transfer_text,
             phone_transfer::start_phone_transfer_clipboard,
+            phone_transfer::start_phone_receive,
             phone_transfer::stop_phone_transfer,
             // Unified Task Reminders (prefs for existing Calendar Tasks + timed pill peek)
             reminders::load_task_reminder_prefs,

@@ -104,6 +104,7 @@ import {
   type HotkeysStatus,
   type IslandTheme,
   type MediaTrack,
+  type PhoneTransferReceivedPayload,
   type PhoneTransferSession,
   type PhoneTransferStatusPayload,
   type PillMode,
@@ -413,18 +414,27 @@ export function Island() {
   const [ffmpegAvailable, setFfmpegAvailable] = useState(false);
   const [convertBanner, setConvertBanner] = useState<TrayConvertBanner | null>(null);
   const [snipBanner, setSnipBanner] = useState<string | null>(null);
+  const [receiveBanner, setReceiveBanner] = useState<string | null>(null);
 
-  // Instant Phone Transfer (ephemeral local HTTP + offline SVG QR) state
+  // Instant Phone Transfer (two-way ephemeral local HTTP + offline SVG QR) state
   const [phoneSession, setPhoneSession] = useState<PhoneTransferSession | null>(null);
+  const [phoneMode, setPhoneMode] = useState<"send" | "receive">("send");
   const [phoneStatus, setPhoneStatus] = useState<
     "ready" | "connected" | "completed" | "expired" | "closed" | "error"
   >("ready");
   const [phoneStatusMessage, setPhoneStatusMessage] = useState("");
   const [phoneRemainingSecs, setPhoneRemainingSecs] = useState(90);
+  const [phoneReceivedFilesCount, setPhoneReceivedFilesCount] = useState(0);
+  const [phoneReceivedText, setPhoneReceivedText] = useState<{
+    text: string;
+    isUrl: boolean;
+  } | null>(null);
   const phoneSessionRef = useRef<PhoneTransferSession | null>(null);
   phoneSessionRef.current = phoneSession;
   const phoneStatusRef = useRef(phoneStatus);
   phoneStatusRef.current = phoneStatus;
+  const phoneModeRef = useRef(phoneMode);
+  phoneModeRef.current = phoneMode;
   const phoneCountdownRef = useRef<number | undefined>(undefined);
 
   // Unified Task Reminders brief happy blink hold on peek completion
@@ -1275,11 +1285,11 @@ export function Island() {
   useEffect(() => {
     window.clearInterval(phoneCountdownRef.current);
     phoneCountdownRef.current = undefined;
-    if (
-      trayStage !== "phone_qr" ||
-      !phoneSession ||
-      (phoneStatus !== "ready" && phoneStatus !== "connected")
-    ) {
+    const isActive =
+      phoneStatus === "ready" ||
+      phoneStatus === "connected" ||
+      (phoneSession?.kind === "receive" && phoneStatus === "completed");
+    if (trayStage !== "phone_qr" || !phoneSession || !isActive) {
       return;
     }
     phoneCountdownRef.current = window.setInterval(() => {
@@ -1318,6 +1328,8 @@ export function Island() {
     setPhoneSession(null);
     setPhoneStatus("ready");
     setPhoneStatusMessage("");
+    setPhoneReceivedFilesCount(0);
+    setPhoneReceivedText(null);
   }, []);
 
   const activatePhoneSession = useCallback(
@@ -1325,15 +1337,99 @@ export function Island() {
       stopTrayTimers();
       setTrayError(null);
       setPhoneSession(session);
+      setPhoneMode(session.kind === "receive" ? "receive" : "send");
       setPhoneStatus("ready");
       setPhoneStatusMessage("");
       setPhoneRemainingSecs(session.expiresInSecs);
+      setPhoneReceivedFilesCount(0);
+      setPhoneReceivedText(null);
       setActiveSlide("tray");
       setTrayStage("phone_qr");
       setExpanded(true);
       triggerBounce();
     },
     [stopTrayTimers, triggerBounce],
+  );
+
+  const handleReceiveFromPhone = useCallback(() => {
+    if (!isTauriEnv()) return;
+    suppressBlurUntilRef.current = Date.now() + 800;
+    setPhoneMode("receive");
+    void ipc
+      .startPhoneReceive()
+      .then((session) => {
+        activatePhoneSession(session);
+      })
+      .catch((err) => {
+        setTrayError({
+          kind: "phone_transfer",
+          headline: "Couldn't start receive server",
+          detail: typeof err === "string" ? err : "Check your Wi-Fi connection.",
+        });
+        setTrayStage("error");
+      });
+  }, [activatePhoneSession]);
+
+  const handleSwitchPhoneMode = useCallback(
+    (mode: "send" | "receive") => {
+      if (mode === phoneModeRef.current && (mode === "send" || phoneSessionRef.current)) {
+        return;
+      }
+      if (mode === "receive") {
+        handleReceiveFromPhone();
+        return;
+      }
+      stopPhoneTransferQuiet();
+      setPhoneMode("send");
+      if (stagedFilesRef.current.length > 0 && isTauriEnv()) {
+        void ipc
+          .startPhoneTransferFiles(stagedFilesRef.current.map((f) => f.path))
+          .then((session) => {
+            activatePhoneSession(session);
+          })
+          .catch((err) => {
+            setTrayError({
+              kind: "phone_transfer",
+              headline: "Couldn't start phone transfer",
+              detail: typeof err === "string" ? err : "Check your Wi-Fi connection.",
+            });
+            setTrayStage("error");
+          });
+      }
+    },
+    [activatePhoneSession, handleReceiveFromPhone, stopPhoneTransferQuiet],
+  );
+
+  const handleOpenReceivedInTray = useCallback(() => {
+    stopPhoneTransferQuiet();
+    setTrayStage(stagedFilesRef.current.length > 0 ? "ready" : "empty");
+  }, [stopPhoneTransferQuiet]);
+
+  const handleOpenReceivedLink = useCallback((url: string) => {
+    if (!isTauriEnv() || !url) return;
+    void ipc.openExternalUrl(url).catch(() => {});
+  }, []);
+
+  const handleSaveFilesToDesktop = useCallback(
+    (paths: string[]) => {
+      if (!isTauriEnv() || paths.length === 0) return;
+      void Promise.all(paths.map((p) => ipc.saveFileToDesktop(p)))
+        .then(() => {
+          setReceiveBanner(
+            paths.length === 1 ? "Saved to Desktop ✓" : `Saved ${paths.length} files to Desktop ✓`,
+          );
+          triggerBounce();
+        })
+        .catch((err) => {
+          setTrayError({
+            kind: "convert_failed",
+            headline: "Couldn't save to Desktop",
+            detail: typeof err === "string" ? err : "Check folder permissions.",
+          });
+          setTrayStage("error");
+        });
+    },
+    [triggerBounce],
   );
 
   const handleSendToPhone = useCallback(
@@ -1438,6 +1534,7 @@ export function Island() {
           addedAt: Math.floor(Date.now() / 1000),
         };
         setConvertBanner(null);
+        setReceiveBanner(null);
         setSnipBanner(
           res.copiedToClipboard
             ? `Copied to clipboard · ${res.width} × ${res.height}`
@@ -1483,6 +1580,7 @@ export function Island() {
 
       setTrayError(null);
       setSnipBanner(null);
+      setReceiveBanner(null);
       setConvertBanner(null);
       setTrayProgressPopped(false);
       setTrayProgressPct(6);
@@ -2078,11 +2176,63 @@ export function Island() {
           if (!active || payload.sessionId !== active.sessionId) return;
           setPhoneStatus(payload.state);
           setPhoneStatusMessage(payload.message);
+          if (
+            active.kind === "receive" &&
+            (payload.state === "connected" || payload.state === "completed")
+          ) {
+            setPhoneRemainingSecs(active.expiresInSecs);
+          }
           if (payload.state === "completed") {
             triggerBounce();
             triggerReaction("happy");
           } else if (payload.state === "expired") {
             setPhoneRemainingSecs(0);
+          }
+        }),
+      );
+      unlisteners.push(
+        await listen<PhoneTransferReceivedPayload>("phone_transfer_received", (event) => {
+          const payload = event.payload;
+          const active = phoneSessionRef.current;
+          if (!active || payload.sessionId !== active.sessionId) return;
+
+          setPhoneRemainingSecs(active.expiresInSecs);
+          if (payload.kind === "files" && payload.files.length > 0) {
+            const addedAt = Math.floor(Date.now() / 1000);
+            const incoming: TrayFileItem[] = payload.files.map((f, idx) => ({
+              id: `recv-${Date.now()}-${idx}`,
+              path: f.path,
+              name: f.name,
+              sizeBytes: f.sizeBytes,
+              mimeType: f.mimeType,
+              exists: true,
+              addedAt,
+            }));
+            setConvertBanner(null);
+            setSnipBanner(null);
+            setStagedFiles((prev) => {
+              const seen = new Set(prev.map((p) => p.path));
+              const merged = [...prev];
+              for (const item of incoming) {
+                if (!seen.has(item.path)) {
+                  merged.push(item);
+                  seen.add(item.path);
+                }
+              }
+              setReceiveBanner(
+                merged.length === 1
+                  ? "Received 1 file from phone"
+                  : `Received ${merged.length} files from phone`,
+              );
+              return merged;
+            });
+            setPhoneReceivedFilesCount((prev) => prev + incoming.length);
+            triggerBounce();
+            triggerReaction("happy");
+          } else if (payload.kind === "text" && payload.text) {
+            setPhoneReceivedText({ text: payload.text, isUrl: payload.isUrl });
+            triggerBounce();
+            triggerReaction("happy");
           }
         }),
       );
@@ -2143,7 +2293,9 @@ export function Island() {
               trayStageRef.current === "sent" ||
               (trayStageRef.current === "phone_qr" &&
                 (phoneStatusRef.current === "ready" ||
-                  phoneStatusRef.current === "connected")))
+                  phoneStatusRef.current === "connected" ||
+                  (phoneModeRef.current === "receive" &&
+                    phoneStatusRef.current === "completed"))))
           ) {
             return;
           }
@@ -4298,17 +4450,26 @@ export function Island() {
                               agenda={agenda}
                               look={look}
                               phoneSession={phoneSession}
+                              phoneMode={phoneMode}
                               phoneStatus={phoneStatus}
                               phoneStatusMessage={phoneStatusMessage}
                               phoneRemainingSecs={phoneRemainingSecs}
+                              phoneReceivedFilesCount={phoneReceivedFilesCount}
+                              phoneReceivedText={phoneReceivedText}
                               ffmpegAvailable={ffmpegAvailable}
                               convertBanner={convertBanner}
                               snipBanner={snipBanner}
+                              receiveBanner={receiveBanner}
                               onSnip={handleSnip}
                               onConvertFiles={handleConvertFiles}
                               onSaveToDesktop={handleSaveToDesktop}
+                              onSaveFilesToDesktop={handleSaveFilesToDesktop}
                               onMailInBrave={handleMailInBrave}
                               onSendToPhone={handleSendToPhone}
+                              onReceiveFromPhone={handleReceiveFromPhone}
+                              onSwitchPhoneMode={handleSwitchPhoneMode}
+                              onOpenReceivedInTray={handleOpenReceivedInTray}
+                              onOpenReceivedLink={handleOpenReceivedLink}
                               onTransferPickFile={handleTransferPickFile}
                               onSendClipboardToPhone={handleSendClipboardToPhone}
                               onClosePhoneTransfer={handleClosePhoneTransfer}

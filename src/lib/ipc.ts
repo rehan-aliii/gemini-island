@@ -408,6 +408,9 @@ export const startPhoneTransferText = (
 export const startPhoneTransferClipboard = (): Promise<PhoneTransferSession> =>
   invoke("start_phone_transfer_clipboard");
 
+export const startPhoneReceive = (): Promise<PhoneTransferSession> =>
+  invoke("start_phone_receive");
+
 export const stopPhoneTransfer = (): Promise<void> =>
   invoke("stop_phone_transfer");
 

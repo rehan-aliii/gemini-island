@@ -668,7 +668,7 @@ export interface AntigravitySnapshot {
 
 export interface PhoneTransferSession {
   sessionId: number;
-  kind: "file" | "files" | "url" | "text";
+  kind: "file" | "files" | "url" | "text" | "receive";
   title: string;
   subtitle: string;
   url: string;
@@ -688,6 +688,21 @@ export interface PhoneTransferStatusPayload {
   downloadedCount: number;
   totalCount: number;
   message: string;
+}
+
+export interface ReceivedFileInfo {
+  path: string;
+  name: string;
+  sizeBytes: number;
+  mimeType: string;
+}
+
+export interface PhoneTransferReceivedPayload {
+  sessionId: number;
+  kind: "files" | "text";
+  files: ReceivedFileInfo[];
+  text: string | null;
+  isUrl: boolean;
 }
 
 export interface TaskReminderPrefs {

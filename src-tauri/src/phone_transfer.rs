@@ -6,24 +6,28 @@
 //! of inactivity, on completion grace timeout, on Close/Done, or on app exit.
 
 use crate::gmail::guess_mime_type;
-use crate::study::read_clipboard_text_native;
+use crate::study::{copy_text_native, read_clipboard_text_native};
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde::Serialize;
 use std::collections::HashSet;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 pub const TRANSFER_TIMEOUT_SECS: u64 = 90;
+pub const RECEIVE_TIMEOUT_SECS: u64 = 120;
 const COMPLETE_GRACE_SECS: u64 = 15;
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_REQUEST_HEAD_BYTES: usize = 16 * 1024;
+const MAX_PART_HEAD_BYTES: usize = 16 * 1024;
+const MAX_TEXT_BYTES: usize = 256 * 1024;
+const MAX_CONCURRENT_UPLOADS: usize = 4;
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -53,7 +57,7 @@ impl ActiveServer {
 #[serde(rename_all = "camelCase")]
 pub struct PhoneTransferSession {
     pub session_id: u64,
-    pub kind: String, // "file" | "files" | "url" | "text"
+    pub kind: String, // "file" | "files" | "url" | "text" | "receive"
     pub title: String,
     pub subtitle: String,
     pub url: String,
@@ -75,6 +79,30 @@ pub struct PhoneTransferStatusPayload {
     pub downloaded_count: usize,
     pub total_count: usize,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceivedFileInfo {
+    pub path: String,
+    pub name: String,
+    pub size_bytes: u64,
+    pub mime_type: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneTransferReceivedPayload {
+    pub session_id: u64,
+    pub kind: String, // "files" | "text"
+    pub files: Vec<ReceivedFileInfo>,
+    pub text: Option<String>,
+    pub is_url: bool,
+}
+
+/// Returns `%TEMP%\gemini-island-received\`.
+pub fn receive_dir() -> PathBuf {
+    std::env::temp_dir().join("gemini-island-received")
 }
 
 #[derive(Clone)]
@@ -357,6 +385,116 @@ pub fn start_phone_transfer_clipboard(
     start_phone_transfer_text(text, state, app)
 }
 
+#[tauri::command]
+pub fn start_phone_receive(
+    state: State<'_, PhoneTransferState>,
+    app: AppHandle,
+) -> Result<PhoneTransferSession, String> {
+    if crate::is_demo_mode() {
+        let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
+        let demo_ip = "192.168.1.42";
+        let demo_port = 54321u16;
+        let url = format!("http://{demo_ip}:{demo_port}/demo/receive");
+        let qr_svg = render_qr_svg(&url)?;
+        return Ok(PhoneTransferSession {
+            session_id,
+            kind: "receive".to_string(),
+            title: "Receive from Phone".to_string(),
+            subtitle: "Waiting for phone...".to_string(),
+            url,
+            qr_svg,
+            lan_ip: demo_ip.to_string(),
+            port: demo_port,
+            expires_in_secs: RECEIVE_TIMEOUT_SECS,
+            file_count: 0,
+            total_bytes: 0,
+            preview_text: None,
+            demo: true,
+        });
+    }
+
+    // Stop any previous server immediately so only one ephemeral port is ever open.
+    if let Some(prev) = state.active.lock().unwrap().take() {
+        prev.stop();
+    }
+
+    let lan_ip = detect_lan_ipv4().ok_or_else(|| {
+        "Couldn't detect a local Wi-Fi/LAN IP address. Connect to Wi-Fi and try again.".to_string()
+    })?;
+
+    let token = generate_session_token()?;
+    let listener = TcpListener::bind("0.0.0.0:0")
+        .map_err(|e| format!("Failed to start local receive server: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Failed to read local receive port: {e}"))?
+        .port();
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("Failed to configure receive socket: {e}"))?;
+
+    let url = format!("http://{lan_ip}:{port}/{token}/receive");
+    let qr_svg = render_qr_svg(&url)?;
+
+    let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown_bg = Arc::clone(&shutdown);
+    let app_bg = app.clone();
+    let token_bg = token.clone();
+    let dest_dir = receive_dir();
+
+    *state.active.lock().unwrap() = Some(ActiveServer {
+        session_id,
+        shutdown: Arc::clone(&shutdown),
+        port,
+    });
+
+    thread::Builder::new()
+        .name(format!("phone-receive-{session_id}"))
+        .spawn(move || {
+            let emitter = Arc::new(TauriReceiveEmitter {
+                app: app_bg.clone(),
+                session_id,
+            });
+            run_receive_server_loop(
+                listener,
+                token_bg,
+                dest_dir,
+                Duration::from_secs(RECEIVE_TIMEOUT_SECS),
+                shutdown_bg,
+                emitter,
+            );
+
+            // Clear our active slot only if we are still the current session.
+            if let Some(state) = app_bg.try_state::<PhoneTransferState>() {
+                let mut guard = state.active.lock().unwrap();
+                if guard.as_ref().map(|s| s.session_id) == Some(session_id) {
+                    guard.take();
+                }
+            }
+        })
+        .map_err(|e| {
+            *state.active.lock().unwrap() = None;
+            format!("Failed to launch receive thread: {e}")
+        })?;
+
+    Ok(PhoneTransferSession {
+        session_id,
+        kind: "receive".to_string(),
+        title: "Receive from Phone".to_string(),
+        subtitle: "Waiting for phone...".to_string(),
+        url,
+        qr_svg,
+        lan_ip: lan_ip.to_string(),
+        port,
+        expires_in_secs: RECEIVE_TIMEOUT_SECS,
+        file_count: 0,
+        total_bytes: 0,
+        preview_text: None,
+        demo: false,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn start_server_with_payload(
     app: AppHandle,
@@ -577,21 +715,10 @@ fn handle_client(
         return None;
     }
 
-    if path_only.contains("..") {
+    let Some(subpath) = validate_session_token(path_only, token) else {
         let _ = write_simple_response(&mut stream, "403 Forbidden", "text/plain", b"Forbidden");
         return None;
-    }
-
-    let prefix = format!("/{token}");
-    if path_only != prefix && !path_only.starts_with(&format!("{prefix}/")) {
-        let _ = write_simple_response(&mut stream, "404 Not Found", "text/plain", b"Not Found");
-        return None;
-    }
-
-    let subpath = path_only
-        .strip_prefix(&prefix)
-        .unwrap_or("")
-        .trim_start_matches('/');
+    };
     let is_head = method == "HEAD";
 
     match payload {
@@ -878,6 +1005,1245 @@ fn emit_status(
     );
 }
 
+// ============================================================================
+// Receive Mode (ephemeral streaming upload + text/link clipboard beam)
+// ============================================================================
+
+trait ReceiveEventSink: Send + Sync + 'static {
+    fn on_status(&self, state: &str, count: usize, total: usize, message: String);
+    fn on_files(&self, files: Vec<ReceivedFileInfo>, total_count: usize);
+    fn on_text(&self, text: String, is_url: bool);
+}
+
+struct TauriReceiveEmitter {
+    app: AppHandle,
+    session_id: u64,
+}
+
+impl ReceiveEventSink for TauriReceiveEmitter {
+    fn on_status(&self, state: &str, count: usize, total: usize, message: String) {
+        emit_status(&self.app, self.session_id, state, count, total, message);
+    }
+
+    fn on_files(&self, files: Vec<ReceivedFileInfo>, total_count: usize) {
+        let msg = if total_count == 1 {
+            "Received 1 file ✓".to_string()
+        } else {
+            format!("Received {total_count} files ✓")
+        };
+        let _ = self.app.emit(
+            "phone_transfer_received",
+            PhoneTransferReceivedPayload {
+                session_id: self.session_id,
+                kind: "files".to_string(),
+                files,
+                text: None,
+                is_url: false,
+            },
+        );
+        emit_status(&self.app, self.session_id, "completed", total_count, total_count, msg);
+    }
+
+    fn on_text(&self, text: String, is_url: bool) {
+        let _ = copy_text_native(&text);
+        let _ = self.app.emit(
+            "phone_transfer_received",
+            PhoneTransferReceivedPayload {
+                session_id: self.session_id,
+                kind: "text".to_string(),
+                files: Vec::new(),
+                text: Some(text),
+                is_url,
+            },
+        );
+        emit_status(
+            &self.app,
+            self.session_id,
+            "completed",
+            0,
+            0,
+            "Copied from phone ✓".to_string(),
+        );
+    }
+}
+
+struct ReceiveShared {
+    started_at: Instant,
+    last_activity_ms: AtomicU64,
+    active_uploads: AtomicUsize,
+    received_files_count: AtomicUsize,
+    shutdown: Arc<AtomicBool>,
+    dest_dir: PathBuf,
+    token: String,
+    emitter: Arc<dyn ReceiveEventSink>,
+}
+
+impl ReceiveShared {
+    fn touch(&self) {
+        let ms = self.started_at.elapsed().as_millis() as u64;
+        self.last_activity_ms.store(ms, Ordering::Release);
+    }
+
+    fn is_expired(&self, timeout: Duration) -> bool {
+        if self.active_uploads.load(Ordering::Acquire) > 0 {
+            return false;
+        }
+        let now_ms = self.started_at.elapsed().as_millis() as u64;
+        let last_ms = self.last_activity_ms.load(Ordering::Acquire);
+        now_ms.saturating_sub(last_ms) >= timeout.as_millis() as u64
+    }
+}
+
+struct ActiveUploadGuard {
+    shared: Arc<ReceiveShared>,
+}
+
+impl ActiveUploadGuard {
+    fn acquire(shared: &Arc<ReceiveShared>) -> Option<Self> {
+        loop {
+            let cur = shared.active_uploads.load(Ordering::Acquire);
+            if cur >= MAX_CONCURRENT_UPLOADS {
+                return None;
+            }
+            if shared
+                .active_uploads
+                .compare_exchange(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                shared.touch();
+                return Some(Self {
+                    shared: Arc::clone(shared),
+                });
+            }
+        }
+    }
+}
+
+impl Drop for ActiveUploadGuard {
+    fn drop(&mut self) {
+        self.shared.touch();
+        self.shared.active_uploads.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn run_receive_server_loop(
+    listener: TcpListener,
+    token: String,
+    dest_dir: PathBuf,
+    inactivity_timeout: Duration,
+    shutdown: Arc<AtomicBool>,
+    emitter: Arc<dyn ReceiveEventSink>,
+) {
+    let shared = Arc::new(ReceiveShared {
+        started_at: Instant::now(),
+        last_activity_ms: AtomicU64::new(0),
+        active_uploads: AtomicUsize::new(0),
+        received_files_count: AtomicUsize::new(0),
+        shutdown: Arc::clone(&shutdown),
+        dest_dir,
+        token,
+        emitter: Arc::clone(&emitter),
+    });
+
+    let mut expired = false;
+
+    loop {
+        if shutdown.load(Ordering::SeqCst) {
+            break;
+        }
+        if shared.is_expired(inactivity_timeout) {
+            expired = true;
+            break;
+        }
+
+        match listener.accept() {
+            Ok((stream, _addr)) => {
+                if shutdown.load(Ordering::SeqCst) {
+                    break;
+                }
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+
+                let shared_req = Arc::clone(&shared);
+                let _ = thread::Builder::new()
+                    .name("phone-receive-conn".to_string())
+                    .spawn(move || {
+                        handle_receive_client(stream, shared_req);
+                    });
+            }
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(90));
+            }
+            Err(_) => {
+                thread::sleep(Duration::from_millis(90));
+            }
+        }
+    }
+
+    // Wait briefly for any in-flight upload to clean up only if closing normally.
+    let wait_deadline = Instant::now() + Duration::from_secs(2);
+    while shared.active_uploads.load(Ordering::Acquire) > 0 && Instant::now() < wait_deadline {
+        thread::sleep(Duration::from_millis(30));
+    }
+
+    if expired && !shutdown.load(Ordering::SeqCst) {
+        let count = shared.received_files_count.load(Ordering::Acquire);
+        emitter.on_status("expired", count, count, "Receive link expired".to_string());
+    }
+}
+
+fn handle_receive_client(mut stream: TcpStream, shared: Arc<ReceiveShared>) {
+    let Some(head) = read_http_head(&mut stream) else {
+        return;
+    };
+
+    let path_only = head.target.split('?').next().unwrap_or(&head.target);
+    if path_only == "/favicon.ico" {
+        let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        return;
+    }
+
+    let Some(subpath) = validate_session_token(path_only, &shared.token) else {
+        let _ = write_simple_response(&mut stream, "403 Forbidden", "text/plain", b"Forbidden");
+        return;
+    };
+
+    // Valid token: refresh inactivity timer.
+    shared.touch();
+
+    match head.method.as_str() {
+        "GET" | "HEAD" => {
+            if subpath.is_empty() || subpath == "receive" {
+                let is_head = head.method == "HEAD";
+                if !is_head {
+                    let count = shared.received_files_count.load(Ordering::Acquire);
+                    if count == 0 {
+                        shared.emitter.on_status(
+                            "connected",
+                            0,
+                            0,
+                            "Phone connected · choose a file or send text".to_string(),
+                        );
+                    }
+                }
+                let html = build_receive_html(&shared.token);
+                let _ = write_html_response(&mut stream, html.as_bytes(), is_head);
+            } else {
+                let _ = write_simple_response(&mut stream, "404 Not Found", "text/plain", b"Not Found");
+            }
+        }
+        "POST" => {
+            if subpath != "upload" {
+                let _ = write_simple_response(&mut stream, "404 Not Found", "text/plain", b"Not Found");
+                return;
+            }
+            let Some(_guard) = ActiveUploadGuard::acquire(&shared) else {
+                let _ = write_simple_response(
+                    &mut stream,
+                    "429 Too Many Requests",
+                    "application/json",
+                    br#"{"ok":false,"error":"Too many simultaneous uploads"}"#,
+                );
+                return;
+            };
+            handle_receive_upload(&mut stream, &head, &shared);
+        }
+        _ => {
+            let _ = write_simple_response(
+                &mut stream,
+                "405 Method Not Allowed",
+                "text/plain",
+                b"Method Not Allowed",
+            );
+        }
+    }
+}
+
+fn handle_receive_upload(stream: &mut TcpStream, head: &HttpHead, shared: &Arc<ReceiveShared>) {
+    // Support Expect: 100-continue (curl sends this for uploads > 1 KB).
+    if let Some(expect) = head.header("expect") {
+        if expect.eq_ignore_ascii_case("100-continue") {
+            let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+            let _ = stream.flush();
+        }
+    }
+
+    let content_type = head.header("content-type").unwrap_or("").to_string();
+    let ct_lower = content_type.to_ascii_lowercase();
+    let content_length = head
+        .header("content-length")
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    let is_chunked = head
+        .header("transfer-encoding")
+        .map(|v| v.to_ascii_lowercase().contains("chunked"))
+        .unwrap_or(false);
+
+    if !is_chunked && content_length.is_none() {
+        let _ = write_simple_response(
+            stream,
+            "411 Length Required",
+            "application/json",
+            br#"{"ok":false,"error":"Content-Length required"}"#,
+        );
+        return;
+    }
+
+    let mut body = BodyReader::new(
+        stream,
+        head.leftover.clone(),
+        if is_chunked { None } else { content_length },
+        is_chunked,
+        Arc::clone(shared),
+    );
+
+    if ct_lower.starts_with("multipart/form-data") {
+        let Some(boundary) = extract_header_param(&content_type, "boundary") else {
+            let _ = write_simple_response(
+                body.into_inner(),
+                "400 Bad Request",
+                "application/json",
+                br#"{"ok":false,"error":"Missing multipart boundary"}"#,
+            );
+            return;
+        };
+
+        let result = parse_multipart_stream(&mut body, &boundary, content_length, shared);
+        let stream = body.into_inner();
+        match result {
+            Ok((files, texts)) => {
+                if files.is_empty() && texts.is_empty() {
+                    let _ = write_simple_response(
+                        stream,
+                        "400 Bad Request",
+                        "application/json",
+                        br#"{"ok":false,"error":"No file or text received"}"#,
+                    );
+                    return;
+                }
+                let mut total_count = shared.received_files_count.load(Ordering::Acquire);
+                if !files.is_empty() {
+                    total_count = shared
+                        .received_files_count
+                        .fetch_add(files.len(), Ordering::AcqRel)
+                        + files.len();
+                    shared.emitter.on_files(files.clone(), total_count);
+                }
+                for text in &texts {
+                    let is_url = is_http_url(text);
+                    shared.emitter.on_text(text.clone(), is_url);
+                }
+                shared.touch();
+                let resp = serde_json::json!({
+                    "ok": true,
+                    "fileCount": files.len(),
+                    "totalFiles": total_count,
+                    "textCount": texts.len(),
+                    "files": files.iter().map(|f| serde_json::json!({
+                        "name": f.name,
+                        "sizeBytes": f.size_bytes,
+                    })).collect::<Vec<_>>(),
+                });
+                let _ = write_simple_response(
+                    stream,
+                    "200 OK",
+                    "application/json",
+                    resp.to_string().as_bytes(),
+                );
+            }
+            Err(err) => {
+                let err_json = serde_json::json!({ "ok": false, "error": err });
+                let _ = write_simple_response(
+                    stream,
+                    "400 Bad Request",
+                    "application/json",
+                    err_json.to_string().as_bytes(),
+                );
+            }
+        }
+        return;
+    }
+
+    if ct_lower.starts_with("application/json") || ct_lower.starts_with("text/") {
+        let mut text_buf = Vec::new();
+        let mut chunk = vec![0u8; 8192];
+        loop {
+            match body.read_chunk(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if text_buf.len() + n > MAX_TEXT_BYTES {
+                        let _ = write_simple_response(
+                            body.into_inner(),
+                            "413 Payload Too Large",
+                            "application/json",
+                            br#"{"ok":false,"error":"Text is too large"}"#,
+                        );
+                        return;
+                    }
+                    text_buf.extend_from_slice(&chunk[..n]);
+                }
+                Err(_) => {
+                    let _ = write_simple_response(
+                        body.into_inner(),
+                        "400 Bad Request",
+                        "application/json",
+                        br#"{"ok":false,"error":"Failed to read request body"}"#,
+                    );
+                    return;
+                }
+            }
+        }
+
+        let stream = body.into_inner();
+        let raw_text = if ct_lower.starts_with("application/json") {
+            let Ok(val) = serde_json::from_slice::<serde_json::Value>(&text_buf) else {
+                let _ = write_simple_response(
+                    stream,
+                    "400 Bad Request",
+                    "application/json",
+                    br#"{"ok":false,"error":"Invalid JSON"}"#,
+                );
+                return;
+            };
+            val.get("text")
+                .or_else(|| val.get("url"))
+                .or_else(|| val.get("note"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        } else {
+            String::from_utf8_lossy(&text_buf).trim().to_string()
+        };
+
+        if raw_text.is_empty() {
+            let _ = write_simple_response(
+                stream,
+                "400 Bad Request",
+                "application/json",
+                br#"{"ok":false,"error":"Text is empty"}"#,
+            );
+            return;
+        }
+
+        let is_url = is_http_url(&raw_text);
+        shared.touch();
+        shared.emitter.on_text(raw_text, is_url);
+        let resp = serde_json::json!({
+            "ok": true,
+            "kind": "text",
+            "isUrl": is_url,
+        });
+        let _ = write_simple_response(
+            stream,
+            "200 OK",
+            "application/json",
+            resp.to_string().as_bytes(),
+        );
+        return;
+    }
+
+    let _ = write_simple_response(
+        body.into_inner(),
+        "415 Unsupported Media Type",
+        "application/json",
+        br#"{"ok":false,"error":"Unsupported Content-Type"}"#,
+    );
+}
+
+struct HttpHead {
+    method: String,
+    target: String,
+    headers: Vec<(String, String)>,
+    leftover: Vec<u8>,
+}
+
+impl HttpHead {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+fn read_http_head(stream: &mut TcpStream) -> Option<HttpHead> {
+    let mut buf = Vec::with_capacity(2048);
+    let mut tmp = [0u8; 2048];
+    let split = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        if buf.len() >= MAX_REQUEST_HEAD_BYTES {
+            return None;
+        }
+        let n = stream.read(&mut tmp).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    };
+
+    let head_text = std::str::from_utf8(&buf[..split]).ok()?;
+    let leftover = buf[split + 4..].to_vec();
+    let mut lines = head_text.split("\r\n");
+    let req_line = lines.next()?.trim();
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next()?.to_string();
+    let target = parts.next()?.to_string();
+
+    let mut headers = Vec::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+        }
+    }
+
+    Some(HttpHead {
+        method,
+        target,
+        headers,
+        leftover,
+    })
+}
+
+struct BodyReader<'a> {
+    stream: &'a mut TcpStream,
+    leftover: Vec<u8>,
+    leftover_pos: usize,
+    remaining: Option<u64>,
+    chunked: bool,
+    chunk_remaining: usize,
+    chunk_done: bool,
+    bytes_read: u64,
+    shared: Arc<ReceiveShared>,
+}
+
+impl<'a> BodyReader<'a> {
+    fn new(
+        stream: &'a mut TcpStream,
+        leftover: Vec<u8>,
+        content_length: Option<u64>,
+        chunked: bool,
+        shared: Arc<ReceiveShared>,
+    ) -> Self {
+        Self {
+            stream,
+            leftover,
+            leftover_pos: 0,
+            remaining: content_length,
+            chunked,
+            chunk_remaining: 0,
+            chunk_done: false,
+            bytes_read: 0,
+            shared,
+        }
+    }
+
+    fn into_inner(self) -> &'a mut TcpStream {
+        self.stream
+    }
+
+    fn raw_read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if self.leftover_pos < self.leftover.len() {
+            let avail = self.leftover.len() - self.leftover_pos;
+            let take = avail.min(out.len());
+            out[..take].copy_from_slice(&self.leftover[self.leftover_pos..self.leftover_pos + take]);
+            self.leftover_pos += take;
+            if self.leftover_pos >= self.leftover.len() {
+                self.leftover.clear();
+                self.leftover_pos = 0;
+            }
+            return Ok(take);
+        }
+        self.stream.read(out)
+    }
+
+    fn read_line_crlf(&mut self) -> std::io::Result<String> {
+        let mut line = Vec::with_capacity(64);
+        let mut byte = [0u8; 1];
+        loop {
+            let n = self.raw_read(&mut byte)?;
+            if n == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "Unexpected EOF in chunk header",
+                ));
+            }
+            line.push(byte[0]);
+            if line.ends_with(b"\r\n") {
+                line.truncate(line.len() - 2);
+                return Ok(String::from_utf8_lossy(&line).to_string());
+            }
+            if line.len() > 256 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Chunk header line too long",
+                ));
+            }
+        }
+    }
+
+    fn read_chunk(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if self.shared.shutdown.load(Ordering::SeqCst) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "Server shutting down",
+            ));
+        }
+
+        let n = if self.chunked {
+            if self.chunk_done {
+                0
+            } else {
+                if self.chunk_remaining == 0 {
+                    let size_line = self.read_line_crlf()?;
+                    let hex = size_line.split(';').next().unwrap_or("").trim();
+                    let sz = usize::from_str_radix(hex, 16).map_err(|_| {
+                        std::io::Error::new(std::io::ErrorKind::InvalidData, "Invalid chunk size")
+                    })?;
+                    if sz == 0 {
+                        self.chunk_done = true;
+                        let _ = self.read_line_crlf();
+                        0
+                    } else {
+                        self.chunk_remaining = sz;
+                        let take = out.len().min(self.chunk_remaining);
+                        let r = self.raw_read(&mut out[..take])?;
+                        self.chunk_remaining -= r;
+                        if self.chunk_remaining == 0 {
+                            let _ = self.read_line_crlf();
+                        }
+                        r
+                    }
+                } else {
+                    let take = out.len().min(self.chunk_remaining);
+                    let r = self.raw_read(&mut out[..take])?;
+                    self.chunk_remaining -= r;
+                    if self.chunk_remaining == 0 {
+                        let _ = self.read_line_crlf();
+                    }
+                    r
+                }
+            }
+        } else if let Some(rem) = self.remaining {
+            if rem == 0 {
+                0
+            } else {
+                let take = (out.len() as u64).min(rem) as usize;
+                let r = self.raw_read(&mut out[..take])?;
+                self.remaining = Some(rem.saturating_sub(r as u64));
+                r
+            }
+        } else {
+            self.raw_read(out)?
+        };
+
+        if n > 0 {
+            self.bytes_read = self.bytes_read.saturating_add(n as u64);
+            self.shared.touch();
+        }
+        Ok(n)
+    }
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn parse_multipart_stream(
+    body: &mut BodyReader<'_>,
+    boundary: &str,
+    content_length: Option<u64>,
+    shared: &Arc<ReceiveShared>,
+) -> Result<(Vec<ReceivedFileInfo>, Vec<String>), String> {
+    let first_boundary = format!("--{boundary}").into_bytes();
+    let delim = format!("\r\n--{boundary}").into_bytes();
+
+    let mut buf: Vec<u8> = Vec::with_capacity(STREAM_CHUNK_BYTES * 2);
+    let mut tmp = vec![0u8; STREAM_CHUNK_BYTES];
+    let mut files: Vec<ReceivedFileInfo> = Vec::new();
+    let mut texts: Vec<String> = Vec::new();
+    let mut last_progress_emit = Instant::now() - Duration::from_secs(1);
+
+    let read_more = |body: &mut BodyReader<'_>, buf: &mut Vec<u8>, tmp: &mut [u8]| -> Result<usize, String> {
+        let n = body.read_chunk(tmp).map_err(|e| format!("Upload stream interrupted: {e}"))?;
+        if n > 0 {
+            buf.extend_from_slice(&tmp[..n]);
+        }
+        Ok(n)
+    };
+
+    // 1. Seek initial `--<boundary>`.
+    loop {
+        if let Some(pos) = find_bytes(&buf, &first_boundary) {
+            buf.drain(..pos + first_boundary.len());
+            break;
+        }
+        if buf.len() > first_boundary.len() * 2 + 1024 {
+            let keep = first_boundary.len();
+            let drain_to = buf.len() - keep;
+            buf.drain(..drain_to);
+        }
+        if read_more(body, &mut buf, &mut tmp)? == 0 {
+            return Err("Missing opening multipart boundary".to_string());
+        }
+    }
+
+    // 2. Process parts until closing `--`.
+    loop {
+        while buf.len() < 2 {
+            if read_more(body, &mut buf, &mut tmp)? == 0 {
+                return Err("Truncated multipart boundary".to_string());
+            }
+        }
+        if &buf[..2] == b"--" {
+            // Closing boundary reached.
+            break;
+        }
+        if &buf[..2] == b"\r\n" {
+            buf.drain(..2);
+        } else {
+            return Err("Malformed multipart boundary suffix".to_string());
+        }
+
+        // Read part headers up to `\r\n\r\n`.
+        let head_end = loop {
+            if let Some(pos) = find_bytes(&buf, b"\r\n\r\n") {
+                break pos;
+            }
+            if buf.len() >= MAX_PART_HEAD_BYTES {
+                return Err("Multipart part headers too large".to_string());
+            }
+            if read_more(body, &mut buf, &mut tmp)? == 0 {
+                return Err("Truncated multipart part headers".to_string());
+            }
+        };
+
+        let head_str = String::from_utf8_lossy(&buf[..head_end]).to_string();
+        buf.drain(..head_end + 4);
+
+        let mut disp_name: Option<String> = None;
+        let mut raw_filename: Option<String> = None;
+        for line in head_str.split("\r\n") {
+            if let Some((k, v)) = line.split_once(':') {
+                if k.trim().eq_ignore_ascii_case("content-disposition") {
+                    disp_name = extract_header_param(v, "name");
+                    raw_filename = extract_rfc5987_filename(v)
+                        .or_else(|| extract_header_param(v, "filename"));
+                }
+            }
+        }
+
+        let is_file = raw_filename
+            .as_deref()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false);
+
+        if is_file {
+            let safe_name = sanitize_received_filename(raw_filename.as_deref().unwrap_or("file"));
+            fs::create_dir_all(&shared.dest_dir)
+                .map_err(|e| format!("Couldn't create receive folder: {e}"))?;
+            let (dest_path, mut file, final_name) = create_unique_file(&shared.dest_dir, &safe_name)?;
+
+            let mut written_bytes: u64 = 0;
+            let write_res: Result<(), String> = (|| {
+                loop {
+                    if let Some(pos) = find_bytes(&buf, &delim) {
+                        if pos > 0 {
+                            file.write_all(&buf[..pos])
+                                .map_err(|e| format!("Failed saving file: {e}"))?;
+                            written_bytes = written_bytes.saturating_add(pos as u64);
+                            shared.touch();
+                        }
+                        buf.drain(..pos + delim.len());
+                        break;
+                    }
+                    if buf.len() > delim.len() {
+                        let flush_len = buf.len() - delim.len();
+                        file.write_all(&buf[..flush_len])
+                            .map_err(|e| format!("Failed saving file: {e}"))?;
+                        written_bytes = written_bytes.saturating_add(flush_len as u64);
+                        buf.drain(..flush_len);
+                        shared.touch();
+
+                        if last_progress_emit.elapsed() >= Duration::from_millis(180) {
+                            last_progress_emit = Instant::now();
+                            let msg = if let Some(total) = content_length.filter(|&t| t > 0) {
+                                let pct = ((body.bytes_read.saturating_mul(100)) / total).min(99);
+                                format!("Receiving... {pct}%")
+                            } else {
+                                "Receiving...".to_string()
+                            };
+                            let count = shared.received_files_count.load(Ordering::Acquire);
+                            shared.emitter.on_status("connected", count, count, msg);
+                        }
+                    }
+                    if read_more(body, &mut buf, &mut tmp)? == 0 {
+                        return Err("Upload ended unexpectedly before completion".to_string());
+                    }
+                }
+                file.flush().map_err(|e| format!("Failed flushing file: {e}"))?;
+                Ok(())
+            })();
+
+            drop(file);
+            if let Err(err) = write_res {
+                let _ = fs::remove_file(&dest_path);
+                return Err(err);
+            }
+
+            let mime = guess_mime_type(&dest_path).to_string();
+            files.push(ReceivedFileInfo {
+                path: dest_path.to_string_lossy().to_string(),
+                name: final_name,
+                size_bytes: written_bytes,
+                mime_type: mime,
+            });
+        } else {
+            let mut value_bytes = Vec::new();
+            let keep_value = matches!(
+                disp_name.as_deref().map(|s| s.to_ascii_lowercase()).as_deref(),
+                Some("text") | Some("url") | Some("note") | Some("message")
+            );
+            loop {
+                if let Some(pos) = find_bytes(&buf, &delim) {
+                    if keep_value && value_bytes.len() + pos <= MAX_TEXT_BYTES {
+                        value_bytes.extend_from_slice(&buf[..pos]);
+                    }
+                    buf.drain(..pos + delim.len());
+                    break;
+                }
+                if buf.len() > delim.len() {
+                    let take = buf.len() - delim.len();
+                    if keep_value {
+                        if value_bytes.len() + take > MAX_TEXT_BYTES {
+                            return Err("Text field is too large".to_string());
+                        }
+                        value_bytes.extend_from_slice(&buf[..take]);
+                    }
+                    buf.drain(..take);
+                }
+                if read_more(body, &mut buf, &mut tmp)? == 0 {
+                    return Err("Upload ended unexpectedly in text field".to_string());
+                }
+            }
+            if keep_value {
+                let text = String::from_utf8_lossy(&value_bytes).trim().to_string();
+                if !text.is_empty() {
+                    texts.push(text);
+                }
+            }
+        }
+    }
+
+    Ok((files, texts))
+}
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Strictly validates the cryptographic session token and rejects path traversal.
+fn validate_session_token<'a>(path_only: &'a str, token: &str) -> Option<&'a str> {
+    if token.is_empty() || path_only.contains('\0') || path_only.contains('\\') || path_only.contains("..") {
+        return None;
+    }
+    let lower = path_only.to_ascii_lowercase();
+    if lower.contains("%2e%2e")
+        || lower.contains("%2e.")
+        || lower.contains(".%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+        || lower.contains("%00")
+    {
+        return None;
+    }
+    let rest = path_only.strip_prefix('/')?;
+    let (candidate, subpath) = match rest.split_once('/') {
+        Some((tok, sub)) => (tok, sub),
+        None => (rest, ""),
+    };
+    if !ct_eq(candidate.as_bytes(), token.as_bytes()) {
+        return None;
+    }
+    Some(subpath)
+}
+
+fn extract_header_param(header: &str, param_name: &str) -> Option<String> {
+    for part in header.split(';').skip(1) {
+        let trimmed = part.trim();
+        let Some((k, v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        if !k.trim().eq_ignore_ascii_case(param_name) {
+            continue;
+        }
+        let val = v.trim();
+        if val.starts_with('"') && val.ends_with('"') && val.len() >= 2 {
+            let inner = &val[1..val.len() - 1];
+            let mut out = String::with_capacity(inner.len());
+            let mut chars = inner.chars();
+            while let Some(ch) = chars.next() {
+                if ch == '\\' {
+                    if let Some(esc) = chars.next() {
+                        out.push(esc);
+                    }
+                } else {
+                    out.push(ch);
+                }
+            }
+            return Some(out);
+        }
+        return Some(val.to_string());
+    }
+    None
+}
+
+fn extract_rfc5987_filename(header: &str) -> Option<String> {
+    let raw = extract_header_param(header, "filename*")?;
+    let encoded = raw
+        .split_once("''")
+        .map(|(_, rest)| rest)
+        .unwrap_or(&raw);
+    Some(percent_decode(encoded))
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Strictly sanitizes incoming filenames for Windows safety and path traversal protection.
+fn sanitize_received_filename(raw: &str) -> String {
+    // Strip null bytes and control characters first.
+    let no_ctrl: String = raw
+        .chars()
+        .filter(|&c| c != '\0' && !c.is_control())
+        .collect();
+
+    // Keep only the final path component across both `/` and `\`.
+    let base = no_ctrl
+        .split(|c| c == '/' || c == '\\')
+        .filter(|seg| !seg.is_empty() && *seg != "." && *seg != "..")
+        .last()
+        .unwrap_or("");
+
+    // Trim trailing dots/spaces first so `"photo.jpg...   "` cleans to `"photo.jpg"`,
+    // then strip any remaining `..` sequences and replace invalid Windows characters.
+    let pre_trimmed = base.trim().trim_end_matches(|c| c == '.' || c == ' ');
+    let replaced: String = pre_trimmed
+        .replace("..", "_")
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            _ => c,
+        })
+        .collect();
+
+    // Windows forbids trailing spaces and dots, and reject names made only of dots/spaces.
+    let trimmed = replaced.trim().trim_end_matches(|c| c == '.' || c == ' ');
+    let mut name = if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "file".to_string()
+    } else {
+        trimmed.to_string()
+    };
+
+    // Guard against reserved Windows device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9).
+    let upper_stem = split_stem_ext(&name).0.to_ascii_uppercase();
+    let is_reserved = matches!(
+        upper_stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if is_reserved {
+        name = format!("_{name}");
+    }
+
+    // Cap total length while preserving the extension.
+    if name.chars().count() > 180 {
+        let (stem, ext) = split_stem_ext(&name);
+        let ext_len = ext.chars().count();
+        let keep_stem = 180usize.saturating_sub(ext_len);
+        let short_stem: String = stem.chars().take(keep_stem).collect();
+        name = format!("{short_stem}{ext}");
+    }
+
+    name
+}
+
+fn split_stem_ext(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(idx) if idx > 0 => (&name[..idx], &name[idx..]),
+        _ => (name, ""),
+    }
+}
+
+/// Atomically creates a unique destination file (handling duplicates like `photo (1).jpg`).
+fn create_unique_file(dir: &Path, sanitized_name: &str) -> Result<(PathBuf, File, String), String> {
+    let (stem, ext) = split_stem_ext(sanitized_name);
+    for attempt in 0..1000u32 {
+        let candidate_name = if attempt == 0 {
+            sanitized_name.to_string()
+        } else {
+            format!("{stem} ({attempt}){ext}")
+        };
+        let candidate_path = dir.join(&candidate_name);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate_path)
+        {
+            Ok(file) => return Ok((candidate_path, file, candidate_name)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Failed to create destination file: {e}")),
+        }
+    }
+    Err("Too many duplicate filenames in receive folder".to_string())
+}
+
+/// Zero-dependency, mobile-first dark-glass upload page (<10 KB inline).
+fn build_receive_html(token: &str) -> String {
+    let upload_url = format!("/{token}/upload");
+    format!(
+        r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0d12">
+<title>Send to Gemini Island</title>
+<style>
+*{{box-sizing:border-box;-webkit-tap-highlight-color:transparent}}
+html,body{{margin:0;min-height:100%;background:radial-gradient(circle at 50% -10%,#1d2433 0%,#0b0d12 58%);color:#f5f7fb;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}}
+body{{display:flex;align-items:center;justify-content:center;padding:max(20px,env(safe-area-inset-top)) 18px max(24px,env(safe-area-inset-bottom))}}
+.card{{width:100%;max-width:420px;background:rgba(255,255,255,.065);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,.15);border-radius:26px;padding:24px 20px;box-shadow:0 24px 60px rgba(0,0,0,.5)}}
+.badge{{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:rgba(255,255,255,.6);background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.11);border-radius:999px;padding:5px 10px}}
+.dot{{width:6px;height:6px;border-radius:99px;background:#34d399;box-shadow:0 0 8px #34d399}}
+h1{{margin:14px 0 4px;font-size:22px;letter-spacing:-.025em;font-weight:700}}
+.sub{{margin:0 0 20px;font-size:13.5px;color:rgba(255,255,255,.58);line-height:1.4}}
+.pick{{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;width:100%;min-height:112px;border:1.5px dashed rgba(255,255,255,.26);border-radius:20px;background:rgba(255,255,255,.09);color:#fff;font-size:16px;font-weight:700;cursor:pointer;padding:18px;text-align:center;transition:transform .12s,background .15s}}
+.pick:active{{transform:scale(.98);background:rgba(255,255,255,.14)}}
+.pick small{{font-size:12px;font-weight:500;color:rgba(255,255,255,.58)}}
+input[type=file]{{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}}
+.divider{{display:flex;align-items:center;gap:10px;margin:18px 0 12px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:rgba(255,255,255,.4)}}
+.divider:before,.divider:after{{content:"";flex:1;height:1px;background:rgba(255,255,255,.11)}}
+.row{{display:flex;gap:8px}}
+.txt{{flex:1;min-width:0;appearance:none;border:1px solid rgba(255,255,255,.14);border-radius:14px;background:rgba(0,0,0,.32);color:#fff;padding:12px 13px;font-size:16px;outline:none}}
+.txt:focus{{border-color:rgba(255,255,255,.36)}}
+.btn{{appearance:none;border:0;border-radius:14px;background:#fff;color:#0b0d12;font-size:15px;font-weight:700;padding:12px 18px;cursor:pointer;white-space:nowrap}}
+.btn:disabled{{opacity:.5}}
+.btn.sec{{width:100%;background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.16);margin-top:12px}}
+.prog{{display:none;margin-top:14px}}
+.prog.show{{display:block}}
+.phead{{display:flex;justify-content:space-between;font-size:13px;font-weight:600;color:rgba(255,255,255,.85);margin-bottom:7px}}
+.track{{height:7px;border-radius:99px;background:rgba(255,255,255,.12);overflow:hidden}}
+.fill{{height:100%;width:0;border-radius:99px;background:linear-gradient(90deg,#34d399,#6ee7b7);transition:width .12s linear}}
+.done{{display:none;text-align:center;padding:18px 8px 6px}}
+.done.show{{display:block}}
+.ok{{width:52px;height:52px;margin:0 auto 12px;border-radius:99px;background:#34d399;color:#04140d;display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:900;box-shadow:0 0 24px rgba(52,211,153,.4)}}
+.err{{display:none;margin-top:12px;font-size:12.5px;color:#fda4af;background:rgba(244,63,94,.12);border:1px solid rgba(244,63,94,.28);border-radius:12px;padding:9px 12px}}
+.err.show{{display:block}}
+.hide{{display:none!important}}
+.foot{{margin-top:18px;text-align:center;font-size:11.5px;color:rgba(255,255,255,.38)}}
+</style>
+</head>
+<body>
+<main class="card">
+  <div class="badge"><span class="dot"></span>Local Wi-Fi</div>
+  <h1>Send to Gemini Island</h1>
+  <p class="sub">Files go straight to your laptop over Wi-Fi. No cloud.</p>
+
+  <section id="formBox">
+    <label class="pick" for="fileInput">
+      <span>Select Photos / Files</span>
+      <small>Photos, videos, PDFs, or multiple files</small>
+    </label>
+    <input id="fileInput" type="file" multiple>
+
+    <div class="prog" id="prog">
+      <div class="phead"><span id="progLabel">Uploading...</span><span id="progPct">0%</span></div>
+      <div class="track"><div class="fill" id="progFill"></div></div>
+    </div>
+
+    <div class="divider">Send text or link</div>
+    <form class="row" id="textForm">
+      <input class="txt" id="textInput" type="text" placeholder="Paste link or note..." autocomplete="off">
+      <button class="btn" id="sendBtn" type="submit">Send</button>
+    </form>
+  </section>
+
+  <section class="done" id="doneBox">
+    <div class="ok">&#10003;</div>
+    <h1 style="margin-top:0;font-size:20px" id="doneTitle">Sent to Gemini Island &#10003;</h1>
+    <p class="sub" style="margin-bottom:6px" id="doneSub">Ready in your Tray on Windows.</p>
+    <button class="btn sec" id="againBtn" type="button">Send another</button>
+  </section>
+
+  <div class="err" id="errBox"></div>
+  <div class="foot">Gemini Island · Private local transfer</div>
+</main>
+<script>
+const URL_UP="{upload_url}";
+const formBox=document.getElementById("formBox");
+const doneBox=document.getElementById("doneBox");
+const doneTitle=document.getElementById("doneTitle");
+const doneSub=document.getElementById("doneSub");
+const fileInput=document.getElementById("fileInput");
+const prog=document.getElementById("prog");
+const progLabel=document.getElementById("progLabel");
+const progPct=document.getElementById("progPct");
+const progFill=document.getElementById("progFill");
+const errBox=document.getElementById("errBox");
+const textForm=document.getElementById("textForm");
+const textInput=document.getElementById("textInput");
+const sendBtn=document.getElementById("sendBtn");
+const againBtn=document.getElementById("againBtn");
+let busy=false;
+
+function showErr(m){{errBox.textContent=m;errBox.classList.add("show");}}
+function clearErr(){{errBox.textContent="";errBox.classList.remove("show");}}
+function setProg(label,pct){{
+  prog.classList.add("show");
+  const p=Math.max(0,Math.min(100,Math.round(pct)));
+  progLabel.textContent=label;
+  progPct.textContent=p+"%";
+  progFill.style.width=p+"%";
+}}
+function showDone(title,sub){{
+  doneTitle.textContent=title;
+  doneSub.textContent=sub;
+  formBox.classList.add("hide");
+  doneBox.classList.add("show");
+  prog.classList.remove("show");
+}}
+
+function uploadOne(file,idx,total){{
+  return new Promise((resolve,reject)=>{{
+    const fd=new FormData();
+    fd.append("file",file,file.name);
+    const xhr=new XMLHttpRequest();
+    xhr.open("POST",URL_UP,true);
+    xhr.upload.onprogress=(e)=>{{
+      if(e.lengthComputable){{
+        const p=Math.round(e.loaded/e.total*100);
+        setProg(total>1?"Uploading "+(idx+1)+"/"+total+"... "+p+"%":"Uploading... "+p+"%",p);
+      }}else{{
+        setProg("Uploading...",50);
+      }}
+    }};
+    xhr.onload=()=>{{
+      if(xhr.status>=200&&xhr.status<300)resolve();
+      else reject("Upload failed ("+xhr.status+")");
+    }};
+    xhr.onerror=()=>reject("Connection lost. Keep phone on same Wi-Fi.");
+    xhr.send(fd);
+  }});
+}}
+
+fileInput.addEventListener("change",async()=>{{
+  const list=Array.from(fileInput.files||[]);
+  if(!list.length||busy)return;
+  busy=true;clearErr();sendBtn.disabled=true;
+  try{{
+    for(let i=0;i<list.length;i++){{
+      setProg(list.length>1?"Uploading "+(i+1)+"/"+list.length+"... 0%":"Uploading... 0%",0);
+      await uploadOne(list[i],i,list.length);
+    }}
+    setProg("Done",100);
+    showDone("Sent to Gemini Island \u2713",list.length===1?"1 file ready in your Tray.":list.length+" files ready in your Tray.");
+  }}catch(e){{
+    showErr(String(e));
+    prog.classList.remove("show");
+  }}finally{{
+    busy=false;sendBtn.disabled=false;fileInput.value="";
+  }}
+}});
+
+textForm.addEventListener("submit",async(e)=>{{
+  e.preventDefault();
+  const txt=(textInput.value||"").trim();
+  if(!txt||busy)return;
+  busy=true;clearErr();sendBtn.disabled=true;
+  try{{
+    const res=await fetch(URL_UP,{{
+      method:"POST",
+      headers:{{"Content-Type":"application/json"}},
+      body:JSON.stringify({{text:txt}})
+    }});
+    if(!res.ok)throw new Error("Send failed ("+res.status+")");
+    textInput.value="";
+    showDone("Sent to Gemini Island \u2713","Copied straight to your laptop clipboard.");
+  }}catch(err){{
+    showErr(err.message||"Connection lost.");
+  }}finally{{
+    busy=false;sendBtn.disabled=false;
+  }}
+}});
+
+againBtn.addEventListener("click",()=>{{
+  clearErr();
+  doneBox.classList.remove("show");
+  formBox.classList.remove("hide");
+}});
+</script>
+</body>
+</html>"##
+    )
+}
+
 /// Reliably detects the PC's real local LAN/Wi-Fi IPv4 address via UDP route lookup,
 /// avoiding loopback (`127.0.0.1`), unspecified, and link-local virtual addresses.
 fn detect_lan_ipv4() -> Option<Ipv4Addr> {
@@ -1148,5 +2514,308 @@ mod tests {
             assert!(!ip.is_unspecified());
             assert!(!ip.is_link_local());
         }
+    }
+
+    #[derive(Default)]
+    struct TestReceiveLog {
+        statuses: Mutex<Vec<(String, usize, String)>>,
+        files: Mutex<Vec<ReceivedFileInfo>>,
+        texts: Mutex<Vec<(String, bool)>>,
+    }
+
+    impl ReceiveEventSink for TestReceiveLog {
+        fn on_status(&self, state: &str, count: usize, _total: usize, message: String) {
+            self.statuses.lock().unwrap().push((state.to_string(), count, message));
+        }
+
+        fn on_files(&self, mut received: Vec<ReceivedFileInfo>, _total_count: usize) {
+            self.files.lock().unwrap().append(&mut received);
+        }
+
+        fn on_text(&self, text: String, is_url: bool) {
+            self.texts.lock().unwrap().push((text, is_url));
+        }
+    }
+
+    #[test]
+    fn receive_html_is_compact_and_mobile_ready() {
+        let html = build_receive_html("0123456789abcdef0123456789abcdef");
+        assert!(html.len() < 10_240, "HTML too large: {} bytes", html.len());
+        assert!(html.contains(r#"<input id="fileInput" type="file" multiple>"#));
+        assert!(html.contains("Select Photos / Files"));
+        assert!(html.contains("Send text or link"));
+        assert!(html.contains("Sent to Gemini Island"));
+        assert!(html.contains("/0123456789abcdef0123456789abcdef/upload"));
+    }
+
+    #[test]
+    fn sanitizes_received_filenames_strictly() {
+        assert_eq!(sanitize_received_filename("../../etc/passwd"), "passwd");
+        assert_eq!(sanitize_received_filename(r"C:\Users\bob\..\secret.txt"), "secret.txt");
+        assert_eq!(sanitize_received_filename("bad\0name:<>\"|?*.png"), "badname_______.png");
+        assert_eq!(sanitize_received_filename("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_received_filename("nul"), "_nul");
+        assert_eq!(sanitize_received_filename("..."), "file");
+        assert_eq!(sanitize_received_filename("photo.jpg...   "), "photo.jpg");
+    }
+
+    #[test]
+    fn validates_session_token_strictly() {
+        let tok = "deadbeef01234567deadbeef01234567";
+        assert_eq!(validate_session_token(&format!("/{tok}/receive"), tok), Some("receive"));
+        assert_eq!(validate_session_token(&format!("/{tok}/upload"), tok), Some("upload"));
+        assert_eq!(validate_session_token(&format!("/{tok}"), tok), Some(""));
+        assert_eq!(validate_session_token("/wrong/receive", tok), None);
+        assert_eq!(validate_session_token(&format!("/{tok}/../secret"), tok), None);
+        assert_eq!(validate_session_token(&format!("/{tok}/%2e%2e/secret"), tok), None);
+        assert_eq!(validate_session_token(&format!("/{tok}/a%2fb"), tok), None);
+    }
+
+    fn http_raw_exchange(port: u16, req: &[u8]) -> String {
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        client.write_all(req).unwrap();
+        client.flush().unwrap();
+        let mut resp = Vec::new();
+        client.read_to_end(&mut resp).unwrap();
+        String::from_utf8_lossy(&resp).to_string()
+    }
+
+    #[test]
+    fn receive_server_handles_multipart_text_duplicates_bad_tokens_and_shutdown() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "gemini_island_recv_unit_{}",
+            NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&temp_root);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+
+        let token = generate_session_token().unwrap();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let log = Arc::new(TestReceiveLog::default());
+
+        let t_tok = token.clone();
+        let t_dir = temp_root.clone();
+        let t_sd = Arc::clone(&shutdown);
+        let t_log = Arc::clone(&log);
+        let handle = thread::spawn(move || {
+            run_receive_server_loop(
+                listener,
+                t_tok,
+                t_dir,
+                Duration::from_secs(30),
+                t_sd,
+                t_log,
+            );
+        });
+
+        // 1. Bad token must be rejected with 403.
+        let bad = http_raw_exchange(
+            port,
+            b"GET /badtoken/receive HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
+        assert!(bad.starts_with("HTTP/1.1 403 Forbidden"), "got: {bad}");
+
+        let bad_post = http_raw_exchange(
+            port,
+            b"POST /badtoken/upload HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 14\r\n\r\n{\"text\":\"bad\"}",
+        );
+        assert!(bad_post.starts_with("HTTP/1.1 403 Forbidden"), "got: {bad_post}");
+
+        // 2. Valid GET /<token>/receive returns 200 mobile page.
+        let page = http_raw_exchange(
+            port,
+            format!("GET /{token}/receive HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes(),
+        );
+        assert!(page.starts_with("HTTP/1.1 200 OK"), "got: {page}");
+        assert!(page.contains("Select Photos / Files"));
+
+        // 3. Multi-file streaming upload (with duplicate filename + traversal attempt + >150KB binary).
+        let boundary = "----GeminiBoundary123";
+        let big_bytes: Vec<u8> = (0..180_000).map(|i| (i % 251) as u8).collect();
+        let mut mp = Vec::new();
+        mp.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"../../photo.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        mp.extend_from_slice(b"first-photo-bytes");
+        mp.extend_from_slice(
+            format!(
+                "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"photo.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        mp.extend_from_slice(b"second-photo-bytes");
+        mp.extend_from_slice(
+            format!(
+                "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"big.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        mp.extend_from_slice(&big_bytes);
+        mp.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+        let mut req = format!(
+            "POST /{token}/upload HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\n\r\n",
+            mp.len()
+        )
+        .into_bytes();
+        req.extend_from_slice(&mp);
+
+        let upload_resp = http_raw_exchange(port, &req);
+        assert!(upload_resp.starts_with("HTTP/1.1 200 OK"), "got: {upload_resp}");
+        assert!(upload_resp.contains("\"fileCount\":3"), "got: {upload_resp}");
+
+        let rec_files = log.files.lock().unwrap().clone();
+        assert_eq!(rec_files.len(), 3);
+        assert_eq!(rec_files[0].name, "photo.jpg");
+        assert_eq!(rec_files[1].name, "photo (1).jpg");
+        assert_eq!(rec_files[2].name, "big.bin");
+        assert_eq!(fs::read(&rec_files[0].path).unwrap(), b"first-photo-bytes");
+        assert_eq!(fs::read(&rec_files[1].path).unwrap(), b"second-photo-bytes");
+        assert_eq!(fs::read(&rec_files[2].path).unwrap(), big_bytes);
+
+        // 4. Text / URL upload via JSON.
+        let body = r#"{"text":"https://example.com/hello"}"#;
+        let text_req = format!(
+            "POST /{token}/upload HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let text_resp = http_raw_exchange(port, text_req.as_bytes());
+        assert!(text_resp.starts_with("HTTP/1.1 200 OK"), "got: {text_resp}");
+        let rec_texts = log.texts.lock().unwrap().clone();
+        assert_eq!(rec_texts.len(), 1);
+        assert_eq!(rec_texts[0], ("https://example.com/hello".to_string(), true));
+
+        // 5. Clean shutdown stops listener promptly.
+        shutdown.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect_timeout(
+            &std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            Duration::from_millis(120),
+        );
+        handle.join().unwrap();
+
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn receive_server_expires_after_inactivity() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "gemini_island_recv_exp_{}",
+            NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+
+        let token = generate_session_token().unwrap();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let log = Arc::new(TestReceiveLog::default());
+        let t_log = Arc::clone(&log);
+
+        run_receive_server_loop(
+            listener,
+            token,
+            temp_root.clone(),
+            Duration::from_millis(250),
+            shutdown,
+            t_log,
+        );
+
+        // After loop exits, port must be closed.
+        assert!(
+            TcpStream::connect_timeout(
+                &std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+                Duration::from_millis(120),
+            )
+            .is_err()
+        );
+        let statuses = log.statuses.lock().unwrap();
+        assert!(statuses.iter().any(|(s, _, _)| s == "expired"));
+        let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn receive_dir_targets_temp_folder_and_streams_real_http_post() {
+        let dir = receive_dir();
+        assert!(
+            dir.ends_with("gemini-island-received"),
+            "unexpected receive dir: {dir:?}"
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+
+        let token = generate_session_token().unwrap();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let log = Arc::new(TestReceiveLog::default());
+
+        let t_tok = token.clone();
+        let t_dir = dir.clone();
+        let t_sd = Arc::clone(&shutdown);
+        let t_log = Arc::clone(&log);
+        let handle = thread::spawn(move || {
+            run_receive_server_loop(
+                listener,
+                t_tok,
+                t_dir,
+                Duration::from_millis(450),
+                t_sd,
+                t_log,
+            );
+        });
+
+        // Stream a file slowly past the 450ms inactivity timeout to prove timer resets mid-upload.
+        let boundary = "----SlowBoundary";
+        let prefix = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"slow_verify.txt\"\r\nContent-Type: text/plain\r\n\r\n"
+        );
+        let part1 = b"chunk-one-";
+        let part2 = b"chunk-two-";
+        let part3 = b"chunk-three";
+        let suffix = format!("\r\n--{boundary}--\r\n");
+        let total_len = prefix.len() + part1.len() + part2.len() + part3.len() + suffix.len();
+
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(
+            client,
+            "POST /{token}/upload HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {total_len}\r\n\r\n{prefix}"
+        )
+        .unwrap();
+        client.write_all(part1).unwrap();
+        client.flush().unwrap();
+        thread::sleep(Duration::from_millis(260));
+        client.write_all(part2).unwrap();
+        client.flush().unwrap();
+        thread::sleep(Duration::from_millis(260));
+        client.write_all(part3).unwrap();
+        client.write_all(suffix.as_bytes()).unwrap();
+        client.flush().unwrap();
+
+        let mut resp = Vec::new();
+        client.read_to_end(&mut resp).unwrap();
+        let resp_str = String::from_utf8_lossy(&resp);
+        assert!(resp_str.starts_with("HTTP/1.1 200 OK"), "got: {resp_str}");
+
+        let rec = log.files.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1);
+        let saved_path = PathBuf::from(&rec[0].path);
+        assert!(saved_path.starts_with(&dir));
+        assert_eq!(fs::read(&saved_path).unwrap(), b"chunk-one-chunk-two-chunk-three");
+        let _ = fs::remove_file(&saved_path);
+
+        // Clean shutdown
+        shutdown.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect_timeout(
+            &std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            Duration::from_millis(120),
+        );
+        handle.join().unwrap();
     }
 }
